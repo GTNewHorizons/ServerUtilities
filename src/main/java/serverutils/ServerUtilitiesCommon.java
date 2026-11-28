@@ -207,7 +207,7 @@ public class ServerUtilitiesCommon {
         universe.scheduleTask(new CleanupTask(), tasks.cleanup.enabled);
         if (backups.enable_backups) {
             try {
-                universe.scheduleTask(new BackupTask());
+                universe.scheduleTask(new BackupTask(universe));
             } catch (IllegalArgumentException ex) {
                 ServerUtilities.LOGGER.error(
                         "Automatic backups disabled: invalid backup_timer '{}': {}",

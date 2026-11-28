@@ -32,7 +32,7 @@ public class BackupTaskTest extends BackupFixtures.Tests {
         BackupFixtures.setStatic(BackupTask.class, "pausedUntil", null);
         BackupFixtures.setStatic(BackupRoutine.class, "lastSuccessfulBackup", Instant.MIN);
 
-        task = new BackupTask();
+        task = new BackupTask(universe);
 
         coordinator = mockStatic(BackupCoordinator.class);
         coordinator.when(() -> BackupCoordinator.startBackup(any())).thenReturn(true);
