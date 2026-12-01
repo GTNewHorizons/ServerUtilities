@@ -29,6 +29,7 @@ import serverutils.task.backup.BackupDuration;
 public class ServerUtilitiesConfig {
 
     public static final AutoShutdown auto_shutdown = new AutoShutdown();
+    public static final ImprovedTickLoop improved_tick_loop = new ImprovedTickLoop();
     public static final AFK afk = new AFK();
     public static final Chat chat = new Chat();
     public static final Commands commands = new Commands();
@@ -164,6 +165,42 @@ public class ServerUtilitiesConfig {
         @Config.Comment("Print a message in console every time a chunk is forced or unforced. Recommended to be off, because spam.")
         @Config.DefaultBoolean(false)
         public boolean log_chunkloading;
+    }
+
+    @Config.RequiresMcRestart
+    public static class ImprovedTickLoop {
+
+        @Config.Comment("Give the server main thread priority over background threads (GC, chunk I/O, Netty).")
+        @Config.DefaultBoolean(true)
+        public boolean max_priority_server;
+
+        @Config.Comment("Replace ms Thread.sleep loop with ns park/spin and remove vanilla's unconditional 1ms sleep (MC-121196)")
+        @Config.DefaultBoolean(true)
+        public boolean nanosecond_clock;
+
+        @Config.Comment("Allow modification of tick loop-related constants")
+        @Config.DefaultBoolean(true)
+        public boolean enable_tick_constants_modification;
+
+        @Config.Comment("""
+                Maximum delay (in ms) storable by a server which measures how far it's running behind the real time. Any delay longer than this will be actively clamped every tick. Set high if you hate the game running slower than the real time.
+                WARNING: Extremely high value can make a server to sprint for minutes after a long stall!
+                Must be greater than or equal to the overload_threshold. Vanilla default is 2000 ms (2s)""")
+        @Config.DefaultInt(2000)
+        @Config.RangeInt(min = 1)
+        public int max_catch_up_time;
+
+        @Config.Comment("""
+                Threshold (in ms) at which a server starts to log the overload warning.
+                Must be less than or equal to the max_catch_up_time. Vanilla default is 2000 ms (2s)""")
+        @Config.DefaultInt(2000)
+        @Config.RangeInt(min = 1)
+        public int overload_threshold;
+
+        @Config.Comment("Determines how frequently a server can log the overload warning. Vanilla default is 15000 ms (15s)")
+        @Config.DefaultInt(15000)
+        @Config.RangeInt(min = 0)
+        public int overload_warning_interval;
     }
 
     public static class AutoShutdown {
