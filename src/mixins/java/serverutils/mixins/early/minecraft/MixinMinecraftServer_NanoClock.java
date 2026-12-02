@@ -36,8 +36,6 @@ public abstract class MixinMinecraftServer_NanoClock implements ICommandSender, 
     private static final long NANOS_PER_TICK = 50_000_000L; // 50 ms (20 TPS)
     @Unique
     private static final long NANOS_PER_MILLI = 1_000_000L;
-    @Unique
-    private static final long SPIN_TIME_NANOS = 1_000_000L; // 1 ms spin window
 
     @Unique
     private long serverutilities$catchupTicks = 0L;
@@ -62,10 +60,12 @@ public abstract class MixinMinecraftServer_NanoClock implements ICommandSender, 
                         .func_151321_a(new ServerStatusResponse.MinecraftProtocolVersionIdentifier("1.7.10", 5));
                 this.func_147138_a(this.field_147147_p);
 
+                // See ServerUtilitiesConfig.ImprovedTickLoop for info
                 // TimeUnit.MILLISECONDS.toNanos is to prevent javac constant folding
                 final long overloadThreshold = TimeUnit.MILLISECONDS.toNanos(2000L);
                 final long maxCatchUpTime = TimeUnit.MILLISECONDS.toNanos(2000L);
                 final long warningInterval = TimeUnit.MILLISECONDS.toNanos(15000L);
+                final long spinTimeNanos = 1_000_000L; // 1 ms spin window
 
                 long nextTickStart = System.nanoTime();
                 // Suppresses false overload warnings immediately after world startup
@@ -112,7 +112,7 @@ public abstract class MixinMinecraftServer_NanoClock implements ICommandSender, 
                     if (this.serverutilities$catchupTicks == 0L) {
                         while ((now = System.nanoTime()) < nextTickStart) {
                             long remaining = nextTickStart - now;
-                            if (remaining > SPIN_TIME_NANOS) {
+                            if (remaining > spinTimeNanos) {
                                 LockSupport.parkNanos(remaining); // Park nanos tends to unpark about 70-90 micros early
                             }
                         }

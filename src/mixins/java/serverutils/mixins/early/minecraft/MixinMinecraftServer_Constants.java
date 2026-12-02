@@ -8,6 +8,7 @@ import org.spongepowered.asm.mixin.injection.ModifyConstant;
 
 import serverutils.ServerUtilitiesConfig;
 
+// See ServerUtilitiesConfig.ImprovedTickLoop for info
 @Mixin(MinecraftServer.class)
 public abstract class MixinMinecraftServer_Constants {
 
@@ -18,13 +19,16 @@ public abstract class MixinMinecraftServer_Constants {
 
     @ModifyConstant(method = "run", remap = false, constant = @Constant(longValue = 2000L, ordinal = 1))
     private long serverutilities$modifyMaxCatchUpTime(long original) {
-        return Math.max(
-                ServerUtilitiesConfig.improved_tick_loop.max_catch_up_time,
-                ServerUtilitiesConfig.improved_tick_loop.overload_threshold);
+        return ServerUtilitiesConfig.improved_tick_loop.max_catch_up_time;
     }
 
     @ModifyConstant(method = "run", remap = false, constant = @Constant(longValue = 15000L))
     private long serverutilities$modifyOverloadWarningInterval(long original) {
         return ServerUtilitiesConfig.improved_tick_loop.overload_warning_interval;
+    }
+
+    @ModifyConstant(method = "run", remap = false, constant = @Constant(longValue = 1000000L))
+    private long serverutilities$modifySpinTimeNanos(long original) {
+        return ServerUtilitiesConfig.improved_tick_loop.spin_time_nanos;
     }
 }

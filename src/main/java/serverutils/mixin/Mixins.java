@@ -100,9 +100,9 @@ public enum Mixins implements IMixins {
             .setPhase(Phase.EARLY)
             .setApplyIf(() -> improved_tick_loop.nanosecond_clock)
             .addCommonMixins("minecraft.MixinMinecraftServer_NanoClock")),
-    ENABLE_TICK_CONSTANTS_MODIFICATION(new MixinBuilder("Allow modification of tick loop-related constants")
+    ENABLE_TICK_CONSTANTS_MODIFICATION(new MixinBuilder("Allow modification of tick loop-related constants. [Requires nanosecond_clock]")
             .setPhase(Phase.EARLY)
-            .setApplyIf(() -> improved_tick_loop.enable_tick_constants_modification)
+            .setApplyIf(() -> improved_tick_loop.enable_tick_constants_modification && improved_tick_loop.nanosecond_clock)
             .addCommonMixins("minecraft.MixinMinecraftServer_Constants")),
     ;
     // spotless:on

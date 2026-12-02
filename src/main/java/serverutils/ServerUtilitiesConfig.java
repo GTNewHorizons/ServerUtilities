@@ -178,29 +178,35 @@ public class ServerUtilitiesConfig {
         @Config.DefaultBoolean(true)
         public boolean nanosecond_clock;
 
-        @Config.Comment("Allow modification of tick loop-related constants")
+        @Config.Comment("Allow modification of tick loop-related constants. [Requires nanosecond_clock]")
         @Config.DefaultBoolean(true)
         public boolean enable_tick_constants_modification;
 
         @Config.Comment("""
                 Maximum delay (in ms) storable by a server which measures how far it's running behind the real time. Any delay longer than this will be actively clamped every tick. Set high if you hate the game running slower than the real time.
                 WARNING: Extremely high value can make a server to sprint for minutes after a long stall!
-                Must be greater than or equal to the overload_threshold. Vanilla default is 2000 ms (2s)""")
+                Vanilla default is 2000 ms (2s)""")
         @Config.DefaultInt(2000)
-        @Config.RangeInt(min = 1)
+        @Config.RangeInt(min = 0)
         public int max_catch_up_time;
 
         @Config.Comment("""
                 Threshold (in ms) at which a server starts to log the overload warning.
-                Must be less than or equal to the max_catch_up_time. Vanilla default is 2000 ms (2s)""")
+                Must be less than or equal to the max_catch_up_time to work. Set higher than it if you want to disable the overload warning.
+                Vanilla default is 2000 ms (2s)""")
         @Config.DefaultInt(2000)
         @Config.RangeInt(min = 1)
         public int overload_threshold;
 
-        @Config.Comment("Determines how frequently a server can log the overload warning. Vanilla default is 15000 ms (15s)")
+        @Config.Comment("Minimum interval (in ms) at which a server can log the overload warning. Vanilla default is 15000 ms (15s)")
         @Config.DefaultInt(15000)
         @Config.RangeInt(min = 0)
         public int overload_warning_interval;
+
+        @Config.Comment("Small time window (in ns) in which the server will spin instead of parking")
+        @Config.DefaultInt(1000000)
+        @Config.RangeInt(min = 0)
+        public int spin_time_nanos;
     }
 
     public static class AutoShutdown {
