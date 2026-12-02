@@ -191,7 +191,7 @@ public class ServerUtilitiesConfig {
         public int max_catch_up_time;
 
         @Config.Comment("""
-                Threshold (in ms) at which a server starts to log the overload warning.
+                Minimum delay (in ms) at which a server starts to log the overload warning.
                 Must be less than or equal to the max_catch_up_time to work. Set higher than it if you want to disable the overload warning.
                 Vanilla default is 2000 ms (2s)""")
         @Config.DefaultInt(2000)
