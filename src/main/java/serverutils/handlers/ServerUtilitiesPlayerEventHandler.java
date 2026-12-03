@@ -88,20 +88,24 @@ public class ServerUtilitiesPlayerEventHandler {
         }
 
         if (ServerUtilitiesConfig.chat.replace_tab_names) {
-            new MessageUpdateTabName(Universe.get().getOnlinePlayers()).sendTo(player);
+            MessageUpdateTabName.sendOnlinePlayersTo(player);
         }
+
+        TabProfileTracker.sendAllTo(player.mcServer, player);
     }
 
     @SubscribeEvent
     public static void onPlayerLoggedOut(ForgePlayerLoggedOutEvent event) {
         BackupTask.newPlayerActivity();
         EntityPlayerMP player = event.getPlayer().getPlayer();
+        BackupTask.onPlayerLoggedOut(player.mcServer, player);
 
         if (ClaimedChunks.isActive()) {
             ClaimedChunks.instance.markDirty();
         }
 
         player.getEntityData().removeTag(ServerUtilitiesPlayerData.TAG_LAST_CHUNK);
+        TabProfileTracker.remove(player.getUniqueID());
     }
 
     @SubscribeEvent

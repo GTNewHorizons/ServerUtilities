@@ -67,7 +67,8 @@ public enum Mixins implements IMixins {
             .setPhase(Phase.LATE)
             .setApplyIf(() -> world.enable_player_sleeping_percentage)
             .addRequiredMod(TargetedMod.WITCHERY)
-            .addServerMixins("witchery.MixinWitchery_CancelWakeUpEvents")),
+            // Integrated servers run on the physical client and need this cancellation too.
+            .addCommonMixins("witchery.MixinWitchery_CancelWakeUpEvents")),
     DISABLE_ENDERMEN_GRIEFING(new MixinBuilder("Disable Endermen Griefing in Claimed Chunks")
             .setPhase(Phase.EARLY)
             .setApplyIf(() -> mixins.endermen)
@@ -76,10 +77,6 @@ public enum Mixins implements IMixins {
             .setPhase(Phase.EARLY)
             .setApplyIf(() -> mixins.bypassPlayerLimit)
             .addCommonMixins("minecraft.MixinNetHandlerLoginServer")),
-    CUSTOM_MOTD(new MixinBuilder("Custom configurable MOTD with color codes and variables")
-            .setPhase(Phase.EARLY)
-            .setApplyIf(() -> motd.enabled)
-            .addServerMixins("minecraft.MixinMinecraftServer_CustomMotd")),
     TOGGLE_CHEATS(new MixinBuilder("Helper method for toggling cheats in the world selection menu")
             .setPhase(Phase.EARLY)
             .setApplyIf(() -> general.enable_toggle_cheats_button)

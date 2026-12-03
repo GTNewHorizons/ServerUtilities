@@ -2,6 +2,7 @@ package serverutils;
 
 import static serverutils.ServerUtilitiesConfig.auto_shutdown;
 import static serverutils.ServerUtilitiesConfig.backups;
+import static serverutils.ServerUtilitiesConfig.motd;
 import static serverutils.ServerUtilitiesConfig.ranks;
 import static serverutils.ServerUtilitiesConfig.tasks;
 import static serverutils.ServerUtilitiesConfig.world;
@@ -13,6 +14,7 @@ import java.util.function.Function;
 
 import javax.annotation.Nullable;
 
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.IChatComponent;
 import net.minecraftforge.common.ForgeChunkManager;
 import net.minecraftforge.common.MinecraftForge;
@@ -37,6 +39,7 @@ import serverutils.command.ServerUtilitiesCommands;
 import serverutils.data.ServerUtilitiesLoadedChunkManager;
 import serverutils.events.ServerReloadEvent;
 import serverutils.handlers.ServerUtilitiesServerEventHandler;
+import serverutils.handlers.TabProfileTracker;
 import serverutils.lib.OtherMods;
 import serverutils.lib.config.ConfigGroup;
 import serverutils.lib.config.IConfigCallback;
@@ -44,6 +47,7 @@ import serverutils.lib.data.ForgePlayer;
 import serverutils.lib.data.Universe;
 import serverutils.lib.net.MessageToClient;
 import serverutils.lib.util.ServerUtils;
+import serverutils.lib.util.TextVariables;
 import serverutils.lib.util.permission.PermissionAPI;
 import serverutils.net.ServerUtilitiesNetHandler;
 import serverutils.ranks.ICommandWithPermission;
@@ -52,6 +56,7 @@ import serverutils.ranks.ServerUtilitiesPermissionHandler;
 import serverutils.task.CleanupTask;
 import serverutils.task.DecayTask;
 import serverutils.task.ShutdownTask;
+import serverutils.task.UpdateMOTDTask;
 import serverutils.task.backup.BackupCoordinator;
 import serverutils.task.backup.BackupRoutine;
 import serverutils.task.backup.BackupTask;
@@ -62,6 +67,9 @@ public class ServerUtilitiesCommon {
     public static final Map<String, String> KAOMOJIS = new HashMap<>();
     public static final Map<UUID, ServerUtilitiesCommon.EditingConfig> TEMP_SERVER_CONFIG = new HashMap<>();
     private static final Map<String, Function<ForgePlayer, IChatComponent>> CHAT_FORMATTING_SUBSTITUTES = new HashMap<>();
+
+    @Nullable
+    private static UpdateMOTDTask updateMotDTask;
 
     public static Function<String, IChatComponent> chatFormattingSubstituteFunction(ForgePlayer player) {
         return s -> {
@@ -137,15 +145,20 @@ public class ServerUtilitiesCommon {
     }
 
     public void onServerStarting(FMLServerStartingEvent event) {
+        MinecraftServer server = event.getServer();
         ServerUtilitiesCommands.registerCommands(event);
-
-        if (AuroraConfig.general.enable) {
-            Aurora.start(event.getServer());
+        // -- Initial MOTD setup
+        if (server != null && server.isDedicatedServer()) {
+            updateMotDTask = new UpdateMOTDTask();
+        }
+        if (AuroraConfig.general.enable && server != null) {
+            Aurora.start(server);
         }
     }
 
     public void onServerStarted(FMLServerStartedEvent event) {
         Universe.onServerStarted(event);
+        TextVariables.serverStarted();
         registerTasks();
 
         if (ranks.enabled && ranks.command_permissions) {
@@ -175,6 +188,9 @@ public class ServerUtilitiesCommon {
 
     public void onServerStopping(FMLServerStoppingEvent event) {
         BackupCoordinator.stop();
+        // If the player leaves a single player world, make sure backups are resumed when they join (possibly a
+        // different) one
+        BackupTask.resumeBackups();
         // Save the universe since onServerStopping clears the instance variable
         Universe oldUniverse = Universe.get();
         Universe.onServerStopping(event);
@@ -182,6 +198,7 @@ public class ServerUtilitiesCommon {
         MinecraftForge.EVENT_BUS.unregister(oldUniverse);
         FMLCommonHandler.instance().bus().unregister(oldUniverse);
         ServerUtilitiesServerEventHandler.clearServerTasks();
+        TabProfileTracker.clear();
     }
 
     public void registerTasks() {
@@ -197,6 +214,9 @@ public class ServerUtilitiesCommon {
                         backups.backup_timer,
                         ex.getMessage());
             }
+        }
+        if (updateMotDTask != null) {
+            universe.scheduleTask(updateMotDTask, motd.enabled);
         }
         if (auto_shutdown.enabled && auto_shutdown.times.length > 0
                 && (auto_shutdown.enabled_singleplayer || universe.server.isDedicatedServer())) {
@@ -216,6 +236,9 @@ public class ServerUtilitiesCommon {
 
                 if (ServerUtilitiesConfig.motd.enabled) {
                     ConfigurationManager.reloadConfig(ServerUtilitiesConfig.class, "server_motd");
+                    if (updateMotDTask != null) {
+                        updateMotDTask.onConfigReload();
+                    }
                 }
             }
         }

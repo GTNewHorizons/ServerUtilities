@@ -315,8 +315,9 @@ public class FileUtils {
     }
 
     public static String getRelativePath(File file) {
-        Path filePath = file.toPath().toAbsolutePath();
-        return Paths.get("").toAbsolutePath().relativize(filePath).toString().replace('\\', '/');
+        // Java 8 relativize keeps "." segments, e.g. "./World" on dedicated servers.
+        Path filePath = file.toPath().toAbsolutePath().normalize();
+        return Paths.get("").toAbsolutePath().normalize().relativize(filePath).toString().replace('\\', '/');
     }
 
     /** Resolves links and Windows junctions, including existing ancestors of a not-yet-created file. */
@@ -329,6 +330,22 @@ public class FileUtils {
             if (absolute.getParent() == null || Files.exists(absolute, LinkOption.NOFOLLOW_LINKS)) throw missing;
             return resolveRealPath(absolute.getParent()).resolve(absolute.getFileName());
         }
+    }
+
+    public static List<Path> resolveRealPaths(Path... paths) throws IOException {
+        List<Path> real = new ArrayList<>();
+        for (Path path : paths) real.add(resolveRealPath(path));
+        return real;
+    }
+
+    /**
+     * Whether the real path is one of roots or below one. Both must already be real paths.
+     */
+    public static boolean isInsideAny(Path real, List<Path> roots) {
+        for (Path root : roots) {
+            if (real.startsWith(root)) return true;
+        }
+        return false;
     }
 
     public static String normalizeBackupPattern(String pattern) {
@@ -388,8 +405,7 @@ public class FileUtils {
             throws IOException {
         List<File> found = new ArrayList<>();
         if (Files.notExists(start)) return found;
-        List<Path> skipped = new ArrayList<>();
-        for (Path path : excluded) skipped.add(resolveRealPath(path));
+        List<Path> skipped = resolveRealPaths(excluded);
 
         Files.walkFileTree(
                 start,
@@ -401,11 +417,8 @@ public class FileUtils {
                     public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes)
                             throws IOException {
                         if (!dir.equals(start) && !descend.test(dir)) return FileVisitResult.SKIP_SUBTREE;
-                        Path real = resolveRealPath(dir);
-                        for (Path skip : skipped) {
-                            if (real.startsWith(skip)) return FileVisitResult.SKIP_SUBTREE;
-                        }
-                        return FileVisitResult.CONTINUE;
+                        return isInsideAny(resolveRealPath(dir), skipped) ? FileVisitResult.SKIP_SUBTREE
+                                : FileVisitResult.CONTINUE;
                     }
 
                     @Override
