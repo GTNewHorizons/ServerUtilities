@@ -278,32 +278,34 @@ public class NotificationHandler {
             }
 
             GlStateManager.pushMatrix();
-            GlStateManager.disableDepth();
-            GlStateManager.depthMask(false);
-            GlStateManager.disableLighting();
-            GlStateManager.enableBlend();
-            GlStateManager.color(1F, 1F, 1F, 1F);
+            try {
+                GlStateManager.disableDepth();
+                GlStateManager.depthMask(false);
+                GlStateManager.disableLighting();
+                GlStateManager.enableBlend();
+                GlStateManager.color(1F, 1F, 1F, 1F);
 
-            int width = screen.getScaledWidth() / 2;
-            int height = screen.getScaledHeight() - 67;
-            int offy = (text.size() * 11) / 2;
+                int width = screen.getScaledWidth() / 2;
+                int height = screen.getScaledHeight() - 67;
+                int offy = (text.size() * 11) / 2;
 
-            for (int i = 0; i < text.size(); i++) {
-                String string = text.get(i);
-                font.drawStringWithShadow(
-                        string,
-                        width - font.getStringWidth(string) / 2,
-                        height - offy + i * 11,
-                        0xFFFFFF | (alpha << 24));
-            }
-
-            GlStateManager.depthMask(true);
-            GlStateManager.color(1F, 1F, 1F, 1F);
-            GlStateManager.enableLighting();
-            GlStateManager.popMatrix();
-            GlStateManager.enableDepth();
-            if (OtherMods.isDashboardLoaded()) {
-                DashboardHud.endNotification();
+                for (int i = 0; i < text.size(); i++) {
+                    String string = text.get(i);
+                    font.drawStringWithShadow(
+                            string,
+                            width - font.getStringWidth(string) / 2,
+                            height - offy + i * 11,
+                            0xFFFFFF | (alpha << 24));
+                }
+            } finally {
+                GlStateManager.depthMask(true);
+                GlStateManager.color(1F, 1F, 1F, 1F);
+                GlStateManager.enableLighting();
+                GlStateManager.popMatrix();
+                GlStateManager.enableDepth();
+                if (OtherMods.isDashboardLoaded()) {
+                    DashboardHud.endNotification();
+                }
             }
         }
 
