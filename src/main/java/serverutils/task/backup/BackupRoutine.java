@@ -18,8 +18,8 @@ import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFileAttributeView;
@@ -75,11 +75,8 @@ import serverutils.lib.util.compression.ICompress;
 public class BackupRoutine {
 
     private static final String DATE_PATTERN = "yyyy-MM-dd-HH-mm-ss";
-    private static final Set<String> BQ_DATABASES = new HashSet<>(
-            Arrays.asList("QuestDatabase", "QuestProgress", "QuestingParties", "NameCache", "LifeDatabase"));
-
-    private static final Set<String> WIRELESS_ETHER = new HashSet<>(
-            Arrays.asList("fmap.dat", "node1.dat", "node2.dat", "dimMap.dat"));
+    /** How many changed files the end-of-backup warning names. */
+    private static final int CHANGED_FILES_NAMED = 10;
 
     private static volatile Instant lastSuccessfulBackup = Instant.MIN;
 
@@ -87,8 +84,11 @@ public class BackupRoutine {
     private static final Object WORLD_SAVING_LOCK = new Object();
     private static final IdentityHashMap<WorldServer, Boolean> worldSaveStates = new IdentityHashMap<>();
     private static Object worldSavingOwner;
+    /** Set once the suspending save is done, until saving resumes. Nothing may save world data in between. */
+    private static volatile boolean savingFrozen;
 
     private final Map<String, Duration> timings = new LinkedHashMap<>();
+    private final Map<String, String> timingDetails = new HashMap<>();
     private final CancellationToken cancellation = new CancellationToken();
     private final Map<String, Map<String, List<ChunkDimPos>>> dimToRegionToChunkPos = new HashMap<>();
 
@@ -102,6 +102,8 @@ public class BackupRoutine {
     private FileChannel spoolChannel;
     /** ranks.txt and players.txt: outside the world, but snapshotted with it. */
     private final Set<File> serverFiles = new HashSet<>();
+    /** When world saving was suspended and every pending write had landed. A world file read live is older. */
+    private long frozenAt;
 
     static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern(DATE_PATTERN, Locale.ROOT);
 
@@ -152,6 +154,11 @@ public class BackupRoutine {
         }
     }
 
+    /** Whether a backup has world saving suspended and its own save is done, so world data must not be saved now. */
+    public static boolean isSavingFrozen() {
+        return savingFrozen;
+    }
+
     /** Keeps a dimension that loads during a backup from saving until the backup finishes. */
     public static void suspendLoadedWorld(WorldServer world) {
         synchronized (WORLD_SAVING_LOCK) {
@@ -185,6 +192,7 @@ public class BackupRoutine {
                     world.saveAllChunks(true, null);
                     world.levelSaving = true;
                 }
+                savingFrozen = true;
                 LOGGER.info("Suspended world saving in {} dimensions for backup", worldSaveStates.size());
             } catch (Exception e) {
                 resumeWorldSaving();
@@ -214,6 +222,7 @@ public class BackupRoutine {
                 // A failed restore must not leave the suspension held, or every later backup would be refused.
                 worldSaveStates.clear();
                 worldSavingOwner = null;
+                savingFrozen = false;
             }
         }
     }
@@ -380,13 +389,17 @@ public class BackupRoutine {
             universe.saveForBackup();
             recordTiming("SU data save");
             drainQueuedWrites();
+            frozenAt = System.currentTimeMillis();
             recordTiming("queued data flush");
             recordTiming("setup");
 
             if (options.snapshotMetaFiles && options.useSeparateThread) {
-                candidates = getWorldCandidates();
-                snapshotFiles(candidates);
-                recordTiming("file snapshot");
+                candidates = listWorld(true);
+                recordTiming(
+                        "file scan",
+                        candidates.count() + " files, " + candidates.deferredCount() + " folders left to the worker");
+                long bytes = snapshotFiles(candidates);
+                recordTiming("file snapshot", snapshot.size() + " files, " + FileUtils.getSizeString(bytes));
             }
 
             prepared = true;
@@ -405,6 +418,7 @@ public class BackupRoutine {
             // Logged here, so it only covers the pause before the archive is written.
             logTiming("server-thread");
             timings.clear();
+            timingDetails.clear();
             if (!prepared) cleanup();
         }
         return prepared;
@@ -416,9 +430,21 @@ public class BackupRoutine {
         timing = startedAt;
         boolean isIncremental = options.incremental;
 
-        if (candidates == null) candidates = getWorldCandidates();
+        if (candidates == null) {
+            candidates = listWorld(false);
+        } else {
+            List<WorldFile> found = candidates.scanDeferred();
+            candidates.removeMatching(options.excludedBackupFiles, options.world.getName(), found);
+            Path world = options.world.toPath().toAbsolutePath().normalize();
+            if (spool != null && found.stream().anyMatch(f -> SaveGatedFiles.isTempora(f, world))) {
+                LOGGER.warn(
+                        "Tempora's databases are copied while Tempora writes to them, so their copies in this backup may be inconsistent. Use excluded_backup_files to leave them out.");
+            }
+        }
+        if (options.onlyClaimed) keepClaimedRegions(candidates);
         // Globbed here rather than before the snapshot, so large folders don't stall the server thread.
         addAdditionalFiles(candidates, options.world);
+        recordTiming("file scan", candidates.count() + " files");
         LOGGER.info("Performing {} backup of {} files...", isIncremental ? "incremental" : "full", candidates.count());
         if (isIncremental) {
             throw new UnsupportedOperationException("Incremental backups are not supported yet");
@@ -453,6 +479,7 @@ public class BackupRoutine {
         int regionCount = 0;
         int chunkCount = 0;
 
+        List<String> changed = new ArrayList<>();
         InputStream spoolInput = null;
         if (spool != null) {
             spoolChannel = FileChannel.open(spool.toPath(), StandardOpenOption.READ);
@@ -500,12 +527,8 @@ public class BackupRoutine {
             SpoolEntry captured = snapshot.get(entry);
             if (captured == null) {
                 compressor.addFileToArchive(file.backing(), entry);
-                // Stable files skip the snapshot on the promise that nothing rewrites them; say so if that was wrong.
-                if (spool != null && file.kind() == WorldFile.Kind.MISC
-                        && isStableModData(file, world)
-                        && file.changedSinceListed()) {
-                    LOGGER.warn("{} changed during the backup; its copy in this backup may be inconsistent", entry);
-                }
+                // Read live on the promise that nothing rewrites it; say so if that was wrong
+                if (spool != null && changedWhileFrozen(file, world)) changed.add(entry);
             } else {
                 spoolChannel.position(captured.offset);
                 compressor.addStreamToArchive(spoolInput, new ZipEntry(captured.entry));
@@ -515,6 +538,14 @@ public class BackupRoutine {
 
         if (options.onlyClaimed) {
             LOGGER.info("Backed up {} regions containing {} claimed chunks", regionCount, chunkCount);
+        }
+        if (!changed.isEmpty()) {
+            String named = String.join(", ", changed.subList(0, Math.min(changed.size(), CHANGED_FILES_NAMED)));
+            if (changed.size() > CHANGED_FILES_NAMED) named += ", ...";
+            LOGGER.warn(
+                    "{} files changed during the backup, so their copies in it may be inconsistent: {}",
+                    changed.size(),
+                    named);
         }
 
         try {
@@ -595,6 +626,7 @@ public class BackupRoutine {
         serverFiles.clear();
         dimToRegionToChunkPos.clear();
         timings.clear();
+        timingDetails.clear();
         candidates = null;
         backupName = null;
         tempFolder = null;
@@ -607,11 +639,18 @@ public class BackupRoutine {
         timing = now;
     }
 
+    private void recordTiming(String phase, String detail) {
+        recordTiming(phase);
+        timingDetails.put(phase, detail);
+    }
+
     private void logTiming(String stage) {
         StringBuilder timings = new StringBuilder();
         for (Map.Entry<String, Duration> entry : this.timings.entrySet()) {
             if (timings.length() > 0) timings.append("; ");
             timings.append(entry.getKey()).append('=').append(entry.getValue().toMillis()).append(" ms");
+            String detail = timingDetails.get(entry.getKey());
+            if (detail != null) timings.append(" (").append(detail).append(')');
         }
         LOGGER.info(
                 "Backup {} timing: started={}; total={} ms; {}",
@@ -650,30 +689,16 @@ public class BackupRoutine {
                 FileUtils.INCREMENTAL_APPEND);
     }
 
-    /** The world's files plus the ranks files: everything a snapshot covers. */
-    private BackupCandidates getWorldCandidates() throws IOException {
-        BackupCandidates candidates = BackupCandidates
-                .scanWorld(options.world, options.backupsDirectory, !options.incremental);
-
-        // keep only misc files + region files with claims in them
-        if (options.onlyClaimed) {
-            Set<String> unknownDimensions = new HashSet<>();
-            candidates.keep(f -> {
-                // don't remove misc files
-                if (f.kind() == WorldFile.Kind.MISC) return true;
-                // Claims are keyed by dimension folder, so a folder that no registered dimension resolves to can't be
-                // matched to its claims. Keep its regions whole rather than dropping claimed chunks.
-                if (!isKnownDimension(f.dimension)) {
-                    unknownDimensions.add(f.dimension);
-                    return true;
-                }
-                return getClaims(f) != null;
-            });
-
-            for (String dimension : unknownDimensions) {
-                LOGGER.warn("Cannot identify dimension for region files in {}; copying them unchanged", dimension);
-            }
-        }
+    /**
+     * The world's files plus the ranks files, minus the exclusions. Deferring leaves region files and save-gated
+     * folders for {@link BackupCandidates#scanDeferred}, so the server thread lists only what it may have to copy.
+     */
+    private BackupCandidates listWorld(boolean defer) throws IOException {
+        BackupCandidates candidates = BackupCandidates.scanWorld(
+                options.world,
+                options.backupsDirectory,
+                !options.incremental,
+                defer ? SaveGatedFiles::isDeferredDirectory : null);
 
         for (String name : new String[] { "ranks.txt", "players.txt" }) {
             File file = new File(ServerUtilities.SERVER_FOLDER, name);
@@ -686,20 +711,60 @@ public class BackupRoutine {
         return candidates;
     }
 
+    /** Keeps misc files and region files with claims in them. */
+    private void keepClaimedRegions(BackupCandidates candidates) {
+        Set<String> unknownDimensions = new HashSet<>();
+        candidates.keep(f -> {
+            // don't remove misc files
+            if (f.kind() == WorldFile.Kind.MISC) return true;
+            // Claims are keyed by dimension folder, so a folder that no registered dimension resolves to can't be
+            // matched to its claims. Keep its regions whole rather than dropping claimed chunks.
+            if (!isKnownDimension(f.dimension)) {
+                unknownDimensions.add(f.dimension);
+                return true;
+            }
+            return getClaims(f) != null;
+        });
+
+        for (String dimension : unknownDimensions) {
+            LOGGER.warn("Cannot identify dimension for region files in {}; copying them unchanged", dimension);
+        }
+    }
+
     /**
      * Copies the files mods may rewrite while the archive is being written, so the backup sees them as they were while
-     * world saving was suspended. Region files and stable mod data are read live instead.
+     * world saving was suspended, and returns how many bytes that took. Save-gated files are read live instead.
      */
-    private void snapshotFiles(BackupCandidates candidates) throws IOException {
-        Path world = options.world.toPath().toAbsolutePath().normalize();
+    private long snapshotFiles(BackupCandidates candidates) throws IOException {
+        Predicate<WorldFile> needsSnapshot = snapshotSelector(
+                options.world.toPath().toAbsolutePath().normalize(),
+                candidates,
+                serverFiles);
+
+        File spoolFile = new File(FileUtils.ensureExists(new File(tempFolder, "snapshot")), "world-data.bin");
+        byte[] buffer = new byte[64 * 1024];
+        long offset = 0;
+        try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(spoolFile.toPath()), buffer.length)) {
+            for (WorldFile file : candidates.getFiles(needsSnapshot)) {
+                ZipEntry captured = new ZipEntry(FileUtils.getRelativePath(file.backing()));
+                offset += captureFile(file, captured, output, buffer);
+                snapshot.put(captured.getName(), new SpoolEntry(captured, offset - captured.getSize()));
+            }
+        }
+        spool = spoolFile;
+        return offset;
+    }
+
+    /** Which listed files the snapshot copies: misc world files that aren't save-gated, and the server files. */
+    static Predicate<WorldFile> snapshotSelector(Path world, BackupCandidates candidates, Set<File> serverFiles)
+            throws IOException {
         Path realWorld = world.toRealPath();
         Map<Path, Boolean> worldDirectories = new HashMap<>();
-
-        Predicate<WorldFile> isSnapshottable = f -> {
+        return f -> {
             if (f.kind() != WorldFile.Kind.MISC) return false;
             if (f.dimension == null) return serverFiles.contains(f.backing());
             if (FileUtils.isRegionFile(f.backing())) return false;
-            if (!(isStableModData(f, world) || isRebuiltCache(f, world)) || candidates.isLink(f)) return true;
+            if (!SaveGatedFiles.isSaveGated(f, world) || candidates.isLink(f)) return true;
             // Candidates follow links, so confirm this really is the world's own file and not a link elsewhere
             return !worldDirectories
                     .computeIfAbsent(f.backing().toPath().toAbsolutePath().normalize().getParent(), dir -> {
@@ -710,18 +775,6 @@ public class BackupRoutine {
                         }
                     });
         };
-
-        File spoolFile = new File(FileUtils.ensureExists(new File(tempFolder, "snapshot")), "world-data.bin");
-        byte[] buffer = new byte[64 * 1024];
-        long offset = 0;
-        try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(spoolFile.toPath()), buffer.length)) {
-            for (WorldFile file : candidates.getFiles(isSnapshottable)) {
-                ZipEntry captured = new ZipEntry(FileUtils.getRelativePath(file.backing()));
-                offset += captureFile(file, captured, output, buffer);
-                snapshot.put(captured.getName(), new SpoolEntry(captured, offset - captured.getSize()));
-            }
-        }
-        spool = spoolFile;
     }
 
     /**
@@ -775,56 +828,21 @@ public class BackupRoutine {
     }
 
     /**
-     * Mod files that are only rewritten on world save/shutdown (or migration), so reading them live at archive time is
-     * as consistent as a snapshot. This only checks the path, it's the caller's responsibility to rule out links to
-     * somewhere else.
+     * Whether a world file read live was written after world saving was suspended, when nothing should write it. Region
+     * files are left out: loading a chunk can create an empty one.
      */
-    private static boolean isStableModData(WorldFile file, Path world) {
-        Path path = file.backing().toPath().toAbsolutePath().normalize();
-        if (!path.startsWith(world)) return false;
-        Path relative = world.relativize(path);
-        String name = file.name();
-
-        if (relative.getNameCount() == 3 && relative.startsWith(Paths.get("AE2", "spawndata"))) {
-            // AE2 flushes meteor spawn data on world saves and shutdown, not on ordinary gameplay updates.
-            // World saving stays suspended, and a backup cancelled at shutdown never publishes its archive.
-            return name.endsWith(".dat");
+    private boolean changedWhileFrozen(WorldFile file, Path world) throws IOException {
+        if (file.kind() != WorldFile.Kind.MISC || file.dimension == null || SaveGatedFiles.mayChange(file, world)) {
+            return false;
         }
-        if (relative.getNameCount() == 4 && relative.startsWith(Paths.get("betterquesting", "backup"))) {
-            // BQ's versioned migration copies are written during database loading. Live BQ files remain captured.
-            String suffix = "_backup_" + relative.getName(2) + ".json";
-            return name.endsWith(suffix) && BQ_DATABASES.contains(name.substring(0, name.length() - suffix.length()));
+        long modified;
+        try {
+            modified = file.currentMtime();
+        } catch (NoSuchFileException deleted) {
+            return true;
         }
-
-        // The rest exists once per dimension folder, so match below the file's own dimension root.
-        Path local = relative;
-        if (relative.getNameCount() > 1 && relative.getName(0).toString().equals(file.dimension)) {
-            local = relative.subpath(1, relative.getNameCount());
-        }
-        if (local.getNameCount() == 1) {
-            // Forge writes chunk tickets on the world save event only. ForgeMultipart discards what it reads back
-            // from multipart.dat, so its contents never matter.
-            return name.equals("forcedchunks.dat") || name.equals("multipart.dat");
-        }
-        // Not the data folders: saved data is only written by a world save, but anything may keep its own file
-        // there. Vanilla rewrites idcounts.dat on demand, Hodgepodge rewrites or deletes TG-SaveData.dat on login.
-        if (local.getNameCount() == 2 && local.startsWith("RedstoneEther")) {
-            // Wireless Redstone writes these on the world save event; its property files can change at any time.
-            return WIRELESS_ETHER.contains(name);
-        }
-        return false;
-    }
-
-    /**
-     * Caches a mod rebuilds by itself, so a copy caught mid-write costs nothing. BuildCraft saves its zone maps from
-     * its own thread at any time, redraws them as chunks load and drops any it cannot read.
-     */
-    private static boolean isRebuiltCache(WorldFile file, Path world) {
-        Path path = file.backing().toPath().toAbsolutePath().normalize();
-        if (!path.startsWith(world)) return false;
-        Path relative = world.relativize(path);
-        return relative.getNameCount() == 4 && relative.startsWith(Paths.get("buildcraft", "zonemap"))
-                && file.name().endsWith(".nbt");
+        // A time in the future says more about the clock than about the file
+        return modified > frozenAt && modified <= System.currentTimeMillis();
     }
 
     /** The claimed chunks inside this region file, or null if it is not a region file or holds no claims. */

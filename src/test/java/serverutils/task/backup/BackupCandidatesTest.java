@@ -12,6 +12,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -136,6 +137,90 @@ public class BackupCandidatesTest extends BackupFixtures.Tests {
             Files.deleteIfExists(data.toPath());
             Files.deleteIfExists(storage.toPath());
         }
+    }
+
+    @Test
+    public void scanDeferred_ListsWhatTheServerThreadScanLeft() throws IOException {
+        File region = write(world, "region/r.0.0.mca");
+        File quests = write(world, "betterquesting/QuestProgress/player.json");
+        File dimensionRegion = write(world, "DIM7/region/r.0.0.mca");
+        // Thermos keeps a dimension's GT data in a folder named after the dimension
+        File pollution = write(world, "DIM7/DIM7/gregtech/Pollution.0.0.dat");
+        File data = write(world, "data/villages.dat");
+        File dimensionData = write(world, "DIM7/data/villages.dat");
+        // Root-only folders are not deferred in a dimension
+        File dimensionQuests = write(world, "DIM7/betterquesting/QuestDatabase.json");
+
+        BackupCandidates candidates = BackupCandidates
+                .scanWorld(world, backups, true, SaveGatedFiles::isDeferredDirectory);
+
+        assertEquals(
+                absolute(Arrays.asList(new File(world, "level.dat"), data, dimensionData, dimensionQuests)),
+                absolute(files(candidates)));
+        assertEquals(4, candidates.deferredCount());
+
+        List<WorldFile> found = candidates.scanDeferred();
+
+        assertEquals(
+                absolute(Arrays.asList(region, quests, dimensionRegion, pollution)),
+                absolute(found.stream().map(WorldFile::backing).collect(Collectors.toList())));
+        assertEquals(files(BackupCandidates.scanWorld(world, backups, true)), files(candidates));
+        WorldFile deferredRegion = found.stream().filter(f -> f.backing().equals(dimensionRegion)).findFirst().get();
+        assertEquals("DIM7", deferredRegion.dimension);
+        assertEquals(WorldFile.Kind.REGION, deferredRegion.kind());
+        assertEquals("DIM7/region/r.0.0.mca", deferredRegion.relativePath());
+
+        assertEquals(0, candidates.deferredCount());
+        assertEquals(Collections.emptyList(), candidates.scanDeferred());
+    }
+
+    @Test
+    public void scanDeferred_WhenDirectoryWasRemoved_Throws() throws IOException {
+        File quests = write(world, "betterquesting/QuestDatabase.json");
+        BackupCandidates candidates = BackupCandidates
+                .scanWorld(world, backups, true, SaveGatedFiles::isDeferredDirectory);
+        FileUtils.delete(quests.getParentFile());
+
+        IOException exception = assertThrows(IOException.class, candidates::scanDeferred);
+        assertTrue(exception.getMessage(), exception.getMessage().startsWith("Directory removed during backup"));
+    }
+
+    @Test
+    public void scan_WhenDeferrableDirectoryIsJunction_ListsItRightAway() throws Exception {
+        Assume.assumeTrue(System.getProperty("os.name").toLowerCase().startsWith("windows"));
+        File outside = FileUtils.ensureExists(new File(build, "outside"));
+        write(outside, "QuestDatabase.json");
+        File quests = new File(world, "betterquesting");
+        try {
+            junction(quests, outside);
+
+            BackupCandidates candidates = BackupCandidates
+                    .scanWorld(world, backups, true, SaveGatedFiles::isDeferredDirectory);
+
+            // Its files are not the world's own, so they must be listed in time for the snapshot
+            assertEquals(0, candidates.deferredCount());
+            assertTrue(files(candidates).contains(new File(quests, "QuestDatabase.json")));
+        } finally {
+            Files.deleteIfExists(quests.toPath());
+        }
+    }
+
+    @Test
+    public void removeMatching_AmongFiles_LeavesTheOthersAlone() throws IOException {
+        File listed = write(world, "data/excluded.json");
+        File deferred = write(world, "betterquesting/excluded.json");
+        BackupCandidates candidates = BackupCandidates
+                .scanWorld(world, backups, true, SaveGatedFiles::isDeferredDirectory);
+        List<WorldFile> found = candidates.scanDeferred();
+
+        candidates.removeMatching(
+                Collections.singletonList(FileUtils.getRelativePath(world) + "/**/excluded.json"),
+                world.getName(),
+                found);
+
+        Set<File> files = files(candidates);
+        assertTrue(files.contains(listed));
+        assertFalse(files.contains(deferred));
     }
 
     private static void junction(File link, File target) throws Exception {

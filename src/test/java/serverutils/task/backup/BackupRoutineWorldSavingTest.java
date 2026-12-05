@@ -215,6 +215,33 @@ public class BackupRoutineWorldSavingTest {
     }
 
     @Test
+    public void savingFrozen_OnlyAfterTheBackupsOwnSaveUntilResume() throws MinecraftException {
+        doAnswer(invocation -> {
+            // The suspending save writes world data itself, so it must not be held back
+            assertFalse(BackupRoutine.isSavingFrozen());
+            return null;
+        }).when(world).saveAllChunks(true, null);
+        assertFalse(BackupRoutine.isSavingFrozen());
+
+        suspend(owner);
+        verify(world).saveAllChunks(true, null);
+        assertTrue(BackupRoutine.isSavingFrozen());
+
+        BackupRoutine.resumeWorldSaving(new Object());
+        assertTrue("Only the owner resumes", BackupRoutine.isSavingFrozen());
+        BackupRoutine.resumeWorldSaving(owner);
+        assertFalse(BackupRoutine.isSavingFrozen());
+    }
+
+    @Test
+    public void savingFrozen_WhenSaveFails_StaysOff() throws MinecraftException {
+        doThrow(new MinecraftException("save failed")).when(world).saveAllChunks(true, null);
+
+        assertThrows(MinecraftException.class, () -> suspend(owner));
+        assertFalse(BackupRoutine.isSavingFrozen());
+    }
+
+    @Test
     public void suspendWorldSaving_WhenSaveFails_RestoresBeforeThrowing() throws MinecraftException {
         world.levelSaving = false;
         MinecraftException failure = new MinecraftException("save failed");

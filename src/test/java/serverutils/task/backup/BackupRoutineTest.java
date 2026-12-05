@@ -584,7 +584,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
 
         BackupResult.Save result;
         try (MockedStatic<BackupCandidates> candidates = mockStatic(BackupCandidates.class)) {
-            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean()))
+            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any()))
                     .thenReturn(candidateMock);
             result = routine.save(otherThread).get(5, TimeUnit.SECONDS);
         } finally {
@@ -611,7 +611,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         ExecutorService otherThread = Executors.newSingleThreadExecutor();
         BackupResult.Save result;
         try (MockedStatic<BackupCandidates> candidates = mockStatic(BackupCandidates.class)) {
-            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean()))
+            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any()))
                     .thenReturn(candidateMock);
             result = routine.save(otherThread).get(5, TimeUnit.SECONDS);
         } finally {
@@ -786,10 +786,10 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         options.snapshotMetaFiles = true;
         options.world = world;
 
-        // The target is the world's own file, but the stable name belongs to the link, not the target
+        // The target is the world's own file, but the save-gated name belongs to the link, not the target
         File target = new File(world, "changing.dat");
         Files.write(target.toPath(), new byte[] { 1, 2, 3 });
-        File link = new File(FileUtils.ensureExists(new File(world, "AE2/spawndata")), "0_0_0.dat");
+        File link = new File(FileUtils.ensureExists(new File(world, "data")), "villages.dat");
         try {
             Files.createSymbolicLink(link.toPath(), target.toPath().toAbsolutePath());
         } catch (IOException | UnsupportedOperationException | SecurityException unsupported) {
@@ -944,6 +944,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         WorldFile region = worldFile(BackupCandidates.OVERWORLD, "region/r.0.0.mca");
         writeToRegion(region, 0, 0, "claimed");
         claim(new ChunkDimPos(0, 0, 0));
+        writeNamed("playerdata/player.dat");
 
         // Stands in for a backup abandoned by a timed out stop, which may still be reading its files
         File abandoned = new File(BackupRoutine.BACKUP_TEMP_FOLDER, "backup-abandoned/snapshot/level.dat");
@@ -963,13 +964,15 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
             BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
             assertNull(result.error);
 
-            // The trimmed region comes from this run's own folder; level.dat is streamed from its spool
+            // The trimmed region comes from this run's own folder; player data is streamed from its spool
             assertEquals(fromTemp.toString(), 1, fromTemp.size());
             Path run = fromTemp.get(0).getName(0);
             assertNotEquals(Paths.get("backup-abandoned"), run);
             verify(spy).addStreamToArchive(
                     any(),
-                    argThat(entry -> entry.getName().equals(FileUtils.getRelativePath(new File(world, "level.dat")))));
+                    argThat(
+                            entry -> entry.getName()
+                                    .equals(FileUtils.getRelativePath(new File(world, "playerdata/player.dat")))));
 
             assertFalse(tempRoot.resolve(run).toFile().exists());
             assertTrue(abandoned.isFile());
@@ -1016,17 +1019,25 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         options.snapshotMetaFiles = true;
         options.world = world;
 
-        String[] stable = { "AE2/spawndata/0_0_0.dat",
-                "betterquesting/backup/3.8.75-GTNH/QuestDatabase_backup_3.8.75-GTNH.json", "forcedchunks.dat",
-                "multipart.dat", "RedstoneEther/node1.dat", "RedstoneEther/dimMap.dat", "DIM7/forcedchunks.dat",
-                "DIM7/multipart.dat", "DIM7/RedstoneEther/fmap.dat", "buildcraft/zonemap/world/r0,0.nbt" };
-        // Includes near misses of the stable patterns, which must still be snapshotted
-        String[] live = { "AE2/compass/0_0_0.dat", "AE2/settings.cfg", "buildcraft/zonemap/r0,0.nbt",
-                "betterquesting/QuestDatabase.json", "QuestLoot.json", "AE2/spawndata/nested/unrecognized.dat",
-                "AE2/spawndata-extra/0_0_0.dat", "betterquesting/backup/3.8.75-GTNH/other.json", "data/notes.txt",
-                "data/nested/villages.dat", "data/idcounts.dat", "data/villages.dat", "data/TG-SaveData.dat",
-                "DIM7/data/villages.dat", "RedstoneEther/fprop.dat", "AE2/forcedchunks.dat", "DIM7/extra/multipart.dat",
-                "DIM7/DIM7/forcedchunks.dat", "playerdata/player.dat" };
+        // Save-gated files, and everything in the folders the worker lists
+        String[] stable = { "level.dat", "level.dat_old", "forcedchunks.dat", "multipart.dat", "pocketplane.dat",
+                "data/villages.dat", "data/Forestry.dat", "RedstoneEther/node1.dat", "RedstoneEther/dimMap.dat",
+                "cofh/EnderFrequencies.cfg", "cofh/EnderDestinations.cfg", "DIM7/level.dat", "DIM7/forcedchunks.dat",
+                "DIM7/multipart.dat", "DIM7/data/villages.dat", "DIM7/RedstoneEther/fmap.dat",
+                "DIM7/region/r.0.0.mca_backup", "AE2/spawndata/0_0_0.dat", "AE2/spawndata/nested/unrecognized.dat",
+                "betterquesting/QuestDatabase.json", "betterquesting/QuestProgress/player.json",
+                "betterquesting/backup/3.8.75-GTNH/QuestDatabase_backup_3.8.75-GTNH.json", "gtnhteams/team.json",
+                "EnderStorage/data1.dat", "backpacks/backpacks/backpack.dat", "gregtech/Pollution.0.0.dat",
+                "DIM7/gregtech/UO.0.0.dat", "DIM7/DIM7/gregtech/Pollution.0.0.dat", "buildcraft/zonemap/world/r0,0.nbt",
+                "buildcraft/zonemap/r0,0.nbt", "tempora/databases/blocks.db" };
+        // Includes near misses of the save-gated patterns, which must still be snapshotted
+        String[] live = { "AE2/compass/0_0_0.dat", "AE2/settings.cfg", "QuestLoot.json",
+                "AE2/spawndata-extra/0_0_0.dat", "data/notes.txt", "data/nested/villages.dat", "data/idcounts.dat",
+                "data/TG-SaveData.dat", "DIM7/data/idcounts.dat", "RedstoneEther/fprop.dat", "AE2/forcedchunks.dat",
+                "AE2/level.dat", "DIM7/extra/multipart.dat", "DIM7/DIM7/forcedchunks.dat", "DIM7/pocketplane.dat",
+                "cofh/other.cfg", "DIM7/cofh/EnderFrequencies.cfg", "DIM7/betterquesting/QuestDatabase.json",
+                "DIM7/tempora/blocks.db", "extra/gregtech/Pollution.0.0.dat", "opencomputers/drive/file.lua",
+                "playerdata/player.dat", "stats/player.json" };
 
         int previousLevel = ServerUtilitiesConfig.backups.compression_level;
         try {

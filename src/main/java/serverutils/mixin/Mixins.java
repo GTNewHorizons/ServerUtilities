@@ -14,6 +14,9 @@ public enum Mixins implements IMixins {
     BACKUP_SHUTDOWN(new MixinBuilder()
             .setPhase(Phase.EARLY)
             .addCommonMixins("minecraft.MixinMinecraftServer_BackupShutdown")),
+    BACKUP_SAVE_FREEZE(new MixinBuilder("Keeps mods from saving world data directly while a backup has saving suspended")
+            .setPhase(Phase.EARLY)
+            .addCommonMixins("minecraft.MixinMapStorage_BackupFreeze")),
     COMMAND_PERMISSIONS(new MixinBuilder()
             .setPhase(Phase.EARLY)
             .setApplyIf(() -> ranks.enabled && ranks.command_permissions)

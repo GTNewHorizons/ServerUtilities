@@ -19,12 +19,16 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
+import javax.annotation.Nullable;
 
 import lombok.RequiredArgsConstructor;
 import serverutils.lib.util.FileUtils;
@@ -48,8 +52,29 @@ public class BackupCandidates {
     private final boolean relativeToWorld;
 
     private File scanRoot;
+    private Path realRoot;
+    private List<Path> storage;
+
+    /** Decides which directories {@link #scanDeferred} lists instead of the first scan. */
+    @Nullable
+    private BiPredicate<String, String> deferral;
+    private final List<Deferred> deferred = new ArrayList<>();
+    /** Where {@link #scanDeferred} collects what it finds, null outside of it. */
+    @Nullable
+    private List<WorldFile> found;
 
     public static BackupCandidates scanWorld(File dir, File backups, boolean relativeToWorld) throws IOException {
+        return scanWorld(dir, backups, relativeToWorld, null);
+    }
+
+    /**
+     * Like {@link #scanWorld(File, File, boolean)}, but leaves every directory {@code deferral} accepts unlisted, so
+     * {@link #scanDeferred} can list them later, off the server thread. {@code deferral} is given the dimension and the
+     * directory's path below the dimension root, with / separators. Dimension folders are never deferred, and neither
+     * is a directory reached through a link: its files may not be the world's own.
+     */
+    public static BackupCandidates scanWorld(File dir, File backups, boolean relativeToWorld,
+            @Nullable BiPredicate<String, String> deferral) throws IOException {
         if (!dir.exists()) {
             throw new IllegalArgumentException("World does not exist: " + dir);
         }
@@ -62,8 +87,41 @@ public class BackupCandidates {
         }
         BackupCandidates candidates = new BackupCandidates(relativeToWorld);
         candidates.scanRoot = dir;
-        candidates.scan(dir, dir.toPath().toRealPath(), dir, OVERWORLD, storage);
+        candidates.realRoot = dir.toPath().toRealPath();
+        candidates.storage = storage;
+        candidates.deferral = deferral;
+        candidates.scan(dir, candidates.realRoot, dir, OVERWORLD);
         return candidates;
+    }
+
+    /** How many directories the scan left for {@link #scanDeferred}. */
+    public int deferredCount() {
+        return deferred.size();
+    }
+
+    /**
+     * Lists the directories the first scan left, and returns the files found there. A deferred directory that no longer
+     * exists fails the scan, as a file that disappears before it is archived fails the backup.
+     */
+    public List<WorldFile> scanDeferred() throws IOException {
+        found = new ArrayList<>();
+        try {
+            for (Deferred directory : deferred) {
+                // Restores the path down to the directory, so a link inside it can't lead back up the tree
+                ancestors.clear();
+                ancestors.addAll(directory.ancestors);
+                try {
+                    scan(directory.directory, directory.real, directory.dimensionRoot, directory.dimension);
+                } catch (NoSuchFileException gone) {
+                    throw new IOException("Directory removed during backup: " + directory.directory, gone);
+                }
+            }
+            return found;
+        } finally {
+            found = null;
+            ancestors.clear();
+            deferred.clear();
+        }
     }
 
     public boolean isLink(WorldFile file) {
@@ -165,6 +223,15 @@ public class BackupCandidates {
         if (!patterns.isEmpty()) additionalFiles.removeIf(excluded(patterns, worldName));
     }
 
+    /** Like {@link #removeMatching}, but only among {@code files}, such as those {@link #scanDeferred} found. */
+    public void removeMatching(Collection<String> patterns, String worldName, Collection<WorldFile> files) {
+        if (patterns.isEmpty() || files.isEmpty()) return;
+        Set<WorldFile> among = Collections.newSetFromMap(new IdentityHashMap<>());
+        among.addAll(files);
+        Predicate<WorldFile> excluded = excluded(patterns, worldName);
+        remove(file -> among.contains(file) && excluded.test(file));
+    }
+
     private Predicate<WorldFile> excluded(Collection<String> patterns, String worldName) {
         List<Predicate<Path>> matchers = new ArrayList<>();
         for (String pattern : patterns) {
@@ -191,8 +258,7 @@ public class BackupCandidates {
     }
 
     /** {@code real} is the directory's real path, so it is resolved once and only where a link makes it differ. */
-    private void scan(File directory, Path real, File dimensionRoot, String dimension, List<Path> storage)
-            throws IOException {
+    private void scan(File directory, Path real, File dimensionRoot, String dimension) throws IOException {
         if (FileUtils.isInsideAny(real, storage)) return;
 
         if (!ancestors.add(real)) return;
@@ -232,9 +298,9 @@ public class BackupCandidates {
                             // The walk starts from the real path, so only a link's target needs resolving
                             Path childReal = link ? path.toRealPath() : path;
                             if (isSaveRoot && FileUtils.isDimensionFolder(child)) {
-                                scan(child, childReal, child, child.getName(), storage);
+                                scan(child, childReal, child, child.getName());
                             } else {
-                                scan(child, childReal, dimensionRoot, dimension, storage);
+                                scanOrDefer(child, childReal, dimensionRoot, dimension);
                             }
                         } catch (NoSuchFileException gone) {
                             // Removed since it was listed. Something missing further down must still fail the scan.
@@ -249,6 +315,7 @@ public class BackupCandidates {
                         if (known.add(child.toPath().toAbsolutePath().normalize())) {
                             files.add(file);
                             if (link) links.add(child);
+                            if (found != null) found.add(file);
                         }
                     }
                     return FileVisitResult.CONTINUE;
@@ -269,5 +336,29 @@ public class BackupCandidates {
         } finally {
             ancestors.remove(real);
         }
+    }
+
+    private void scanOrDefer(File directory, Path real, File dimensionRoot, String dimension) throws IOException {
+        if (deferral != null && found == null
+                && deferral.test(dimension, relativize(dimensionRoot, directory))
+                && real.equals(realRoot.resolve(scanRoot.toPath().relativize(directory.toPath())))) {
+            deferred.add(new Deferred(directory, real, dimensionRoot, dimension, new ArrayList<>(ancestors)));
+        } else {
+            scan(directory, real, dimensionRoot, dimension);
+        }
+    }
+
+    private static String relativize(File root, File location) {
+        return root.toPath().relativize(location.toPath()).toString().replace('\\', '/');
+    }
+
+    @RequiredArgsConstructor
+    private static final class Deferred {
+
+        final File directory;
+        final Path real;
+        final File dimensionRoot;
+        final String dimension;
+        final List<Path> ancestors;
     }
 }
