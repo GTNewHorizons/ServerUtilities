@@ -93,6 +93,18 @@ public enum Mixins implements IMixins {
             .setPhase(Phase.EARLY)
             .setApplyIf(() -> mixins.modernTabOverlay)
             .addClientMixins("forge.MixinGuiIngameForge_ModernTab")),
+    MAX_PRIORITY_SERVER(new MixinBuilder("Give the server main thread priority over background threads (GC, chunk I/O, Netty)")
+            .setPhase(Phase.EARLY)
+            .setApplyIf(() -> improved_tick_loop.max_priority_server)
+            .addCommonMixins("minecraft.MixinMinecraftServer_MaxPriority")),
+    NANOSECOND_CLOCK(new MixinBuilder("Replace ms Thread.sleep loop with ns park/spin and remove vanilla's unconditional 1ms sleep (MC-121196)")
+            .setPhase(Phase.EARLY)
+            .setApplyIf(() -> improved_tick_loop.nanosecond_clock)
+            .addCommonMixins("minecraft.MixinMinecraftServer_NanoClock")),
+    ENABLE_TICK_CONSTANTS_MODIFICATION(new MixinBuilder("Allow modification of tick loop-related constants. [Requires nanosecond_clock]")
+            .setPhase(Phase.EARLY)
+            .setApplyIf(() -> improved_tick_loop.enable_tick_constants_modification && improved_tick_loop.nanosecond_clock)
+            .addCommonMixins("minecraft.MixinMinecraftServer_Constants")),
     ;
     // spotless:on
 
