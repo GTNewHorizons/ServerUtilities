@@ -172,6 +172,19 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     }
 
     @Test
+    public void save_AfterAutosave_SkipsThePlayerAndWorldSaves() throws MinecraftException {
+        WorldServer worldServer = server.worldServers[0];
+        routine.startAfterAutosave();
+
+        BackupResult.Save result = routine.save();
+
+        assertNull(result.error);
+        verify(server.getConfigurationManager(), never()).saveAllPlayerData();
+        verify(worldServer, never()).saveAllChunks(anyBoolean(), any());
+        verify(worldServer).checkSessionLock();
+    }
+
+    @Test
     public void save_WhenUniverseFails_ThrowsException() throws IOException {
         IOException exception = new IOException("An error occurred");
         doThrow(exception).when(universe).saveForBackup();

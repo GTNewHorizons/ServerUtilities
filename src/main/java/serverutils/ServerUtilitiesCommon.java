@@ -192,6 +192,7 @@ public class ServerUtilitiesCommon {
         // If the player leaves a single player world, make sure backups are resumed when they join (possibly a
         // different) one
         BackupTask.resumeBackups();
+        BackupTask.cancelWaiting();
         // Save the universe since onServerStopping clears the instance variable
         Universe oldUniverse = Universe.get();
         Universe.onServerStopping(event);

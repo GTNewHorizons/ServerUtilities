@@ -55,6 +55,7 @@ import serverutils.net.MessageUpdateTabName;
 import serverutils.pregenerator.ChunkLoaderManager;
 import serverutils.ranks.Ranks;
 import serverutils.task.backup.BackupRoutine;
+import serverutils.task.backup.BackupTask;
 
 @EventBusSubscriber
 public class ServerUtilitiesServerEventHandler {
@@ -241,6 +242,7 @@ public class ServerUtilitiesServerEventHandler {
             }
         } else {
             TabProfileTracker.tick(universe.server);
+            BackupTask.tick(universe.server);
 
             EntityPlayerMP playerToKickForAfk = null; // Do one at time, easier
             boolean afkEnabled = ServerUtilitiesConfig.afk.isEnabled(universe.server);

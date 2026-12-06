@@ -5,9 +5,12 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import java.lang.reflect.Field;
@@ -376,5 +379,35 @@ public class BackupRoutineWorldSavingTest {
         BackupRoutine.deferUnloads(queue, id -> empty);
 
         assertTrue(queue.isEmpty());
+    }
+
+    @Test
+    public void suspendWorldSaving_AfterAutosave_SavesOnlyWorldsWithSavingOff() throws Exception {
+        WorldServer savedOff = mockWorld(true);
+
+        int saved = BackupRoutine.suspendWorldSaving(owner, new WorldServer[] { world, savedOff, null }, true);
+
+        assertEquals(1, saved);
+        verify(world, never()).saveAllChunks(anyBoolean(), any());
+        verify(world).checkSessionLock();
+        verify(savedOff).saveAllChunks(true, null);
+        assertTrue(world.levelSaving);
+        assertTrue(savedOff.levelSaving);
+
+        BackupRoutine.resumeWorldSaving(owner);
+        assertFalse(world.levelSaving);
+        assertTrue(savedOff.levelSaving);
+    }
+
+    @Test
+    public void suspendWorldSaving_AfterAutosave_WhenTheSessionLockIsLost_Throws() throws Exception {
+        doThrow(new MinecraftException("lost")).when(world).checkSessionLock();
+
+        assertThrows(
+                MinecraftException.class,
+                () -> BackupRoutine.suspendWorldSaving(owner, new WorldServer[] { world }, true));
+
+        assertFalse(BackupRoutine.isWorldSavingSuspended());
+        assertFalse(world.levelSaving);
     }
 }

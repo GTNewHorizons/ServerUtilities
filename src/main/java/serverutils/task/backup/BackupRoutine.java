@@ -59,6 +59,7 @@ import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.world.MinecraftException;
 import net.minecraft.world.WorldServer;
+import net.minecraft.world.storage.ISaveHandler;
 import net.minecraft.world.storage.ThreadedFileIOBase;
 import net.minecraftforge.common.DimensionManager;
 
@@ -124,6 +125,8 @@ public class BackupRoutine {
     private final Set<File> serverFiles = new HashSet<>();
     /** When world saving was suspended and every pending write had landed. A world file read live is older. */
     private long frozenAt;
+    /** Set when the autosave has just saved the players and every world it could, so this doesn't save them again. */
+    private boolean afterAutosave;
 
     static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern(DATE_PATTERN, Locale.ROOT);
 
@@ -192,11 +195,16 @@ public class BackupRoutine {
         }
     }
 
+    static void suspendWorldSaving(Object owner, WorldServer[] worlds) throws MinecraftException {
+        suspendWorldSaving(owner, worlds, false);
+    }
+
     /**
      * Flushes every world to disk and keeps it from saving until it is resumed. Only one routine can hold the
-     * suspension at a time, so this throws if another already does.
+     * suspension at a time, so this throws if another already does. Right after the autosave, only worlds with saving
+     * off are saved, since the autosave skipped those. Returns how many worlds it saved.
      */
-    static void suspendWorldSaving(Object owner, WorldServer[] worlds) throws MinecraftException {
+    static int suspendWorldSaving(Object owner, WorldServer[] worlds, boolean afterAutosave) throws MinecraftException {
         synchronized (WORLD_SAVING_LOCK) {
             if (!worldSaveStates.isEmpty()) {
                 // Must not resume: the suspension belongs to the other backup.
@@ -205,15 +213,24 @@ public class BackupRoutine {
             }
             worldSavingOwner = owner;
             try {
+                int saved = 0;
+                Set<ISaveHandler> lockChecked = Collections.newSetFromMap(new IdentityHashMap<>());
                 for (WorldServer world : worlds) {
                     if (world == null) continue;
                     worldSaveStates.putIfAbsent(world, world.levelSaving);
-                    world.levelSaving = false;
-                    world.saveAllChunks(true, null);
+                    if (afterAutosave && !world.levelSaving) {
+                        // The autosave only logs a lost session lock, which must stop the backup
+                        if (lockChecked.add(world.getSaveHandler())) world.checkSessionLock();
+                    } else {
+                        world.levelSaving = false;
+                        world.saveAllChunks(true, null);
+                        saved++;
+                    }
                     world.levelSaving = true;
                 }
                 savingFrozen = true;
                 LOGGER.info("Suspended world saving in {} dimensions for backup", worldSaveStates.size());
+                return saved;
             } catch (Exception e) {
                 resumeWorldSaving();
                 throw e;
@@ -345,6 +362,15 @@ public class BackupRoutine {
         cancellation.cancel();
     }
 
+    /** Marks this backup as starting right after the autosave, on the server thread, before {@link #save}. */
+    void startAfterAutosave() {
+        afterAutosave = true;
+    }
+
+    boolean isAfterAutosave() {
+        return afterAutosave;
+    }
+
     /** The backup worker. Failures are recorded on the result rather than thrown, and cleanup always runs. */
     private BackupResult.Save doSaveAndFinish(BackupResult.Save result) {
         try {
@@ -393,14 +419,18 @@ public class BackupRoutine {
     private boolean preroutine(BackupResult.Save result) {
         boolean prepared = false;
         try {
-            // Must run before saveAllChunks so level.dat is written with the current host inventory, otherwise
-            // the single-player host's inventory in the backup is stale and items can dupe/vanish on restore.
-            universe.server.getConfigurationManager().saveAllPlayerData();
-            recordTiming("player save");
-
-            suspendWorldSaving(this, universe.server.worldServers);
-
-            recordTiming("world save");
+            if (afterAutosave) {
+                // The autosave saved the players, then every world with saving on
+                int saved = suspendWorldSaving(this, universe.server.worldServers, true);
+                recordTiming("world save", "after the autosave; saved " + saved + " worlds with saving off");
+            } else {
+                // Must run before saveAllChunks so level.dat is written with the current host inventory, otherwise
+                // the single-player host's inventory in the backup is stale and items can dupe/vanish on restore.
+                universe.server.getConfigurationManager().saveAllPlayerData();
+                recordTiming("player save");
+                suspendWorldSaving(this, universe.server.worldServers, false);
+                recordTiming("world save");
+            }
 
             // reordered because flushing chunks takes time and world saving has already been disabled
             if (!options.silent) {
