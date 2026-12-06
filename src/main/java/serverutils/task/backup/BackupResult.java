@@ -49,6 +49,8 @@ public class BackupResult {
         public final List<String> changedFiles = new ArrayList<>();
         /** Entries from live_backup_files that something wrote during the backup. */
         public final List<String> liveFilesChanged = new ArrayList<>();
+        /** Files listed for the backup but deleted before they could be copied, so it doesn't have them. */
+        public final List<String> deletedFiles = new ArrayList<>();
 
         public Throwable error;
 

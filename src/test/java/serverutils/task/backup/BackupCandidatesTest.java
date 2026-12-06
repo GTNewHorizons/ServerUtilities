@@ -175,14 +175,14 @@ public class BackupCandidatesTest extends BackupFixtures.Tests {
     }
 
     @Test
-    public void scanDeferred_WhenDirectoryWasRemoved_Throws() throws IOException {
+    public void scanDeferred_WhenDirectoryWasRemoved_SkipsAndReportsIt() throws IOException {
         File quests = write(world, "betterquesting/QuestDatabase.json");
         BackupCandidates candidates = BackupCandidates
                 .scanWorld(world, backups, true, SaveGatedFiles::isDeferredDirectory);
         FileUtils.delete(quests.getParentFile());
 
-        IOException exception = assertThrows(IOException.class, candidates::scanDeferred);
-        assertTrue(exception.getMessage(), exception.getMessage().startsWith("Directory removed during backup"));
+        assertEquals(Collections.emptyList(), candidates.scanDeferred());
+        assertEquals(Collections.singletonList(quests.getParentFile()), candidates.removedDirectories());
     }
 
     @Test

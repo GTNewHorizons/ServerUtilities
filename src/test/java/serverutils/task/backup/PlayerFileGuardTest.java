@@ -13,6 +13,8 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -117,7 +119,7 @@ public class PlayerFileGuardTest {
     }
 
     @Test
-    public void entry_WhenTheFileIsMissing_ThrowsAndOthersStillCopy() throws IOException {
+    public void entry_WhenTheFileWasDeleted_ThrowsNoSuchFileAndOthersStillCopy() throws IOException {
         WorldFile missing = write("playerdata/" + id + ".dat");
         WorldFile baubles = write("playerdata/Steve.baub");
         Files.delete(missing.backing().toPath());
@@ -125,8 +127,22 @@ public class PlayerFileGuardTest {
 
         PlayerFileGuard.onPlayerSave(id, "Steve");
 
-        assertThrows(IOException.class, () -> guard.entry(missing));
+        assertThrows(NoSuchFileException.class, () -> guard.entry(missing));
         assertSpooled(baubles, original(baubles));
+    }
+
+    @Test
+    public void entry_WhenTheFileIsBackAfterASaveFoundItMissing_CopiesIt() throws IOException {
+        WorldFile dat = write("playerdata/" + id + ".dat");
+        Path replacing = dat.backing().toPath().resolveSibling("replacing");
+        Files.move(dat.backing().toPath(), replacing);
+        start();
+
+        // Caught between the delete and the rename of a replacement
+        PlayerFileGuard.onPlayerSave(id, "Steve");
+        Files.move(replacing, dat.backing().toPath());
+
+        assertSpooled(dat, original(dat));
     }
 
     @Test
@@ -156,6 +172,8 @@ public class PlayerFileGuardTest {
         guard.close();
         long length = spool.length();
         PlayerFileGuard.onPlayerSave(id, "Steve");
+        // A save that found the guard just before it closed
+        guard.stagePlayer(id, "Steve");
         assertEquals(length, spool.length());
     }
 

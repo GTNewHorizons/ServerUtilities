@@ -38,9 +38,15 @@ final class LiveFiles {
 
     boolean contains(WorldFile file, Path world) {
         if (files.isEmpty() || file.isRegionFile()) return false;
-        Path path = file.backing().toPath().toAbsolutePath().normalize();
-        if (!path.startsWith(world)) return false;
-        Path relative = world.relativize(path);
+        Path relative;
+        String known = file.worldPath();
+        if (known != null) {
+            relative = Paths.get(known);
+        } else {
+            Path path = file.backing().toPath().toAbsolutePath().normalize();
+            if (!path.startsWith(world)) return false;
+            relative = world.relativize(path);
+        }
         for (Predicate<Path> matcher : files) {
             if (matcher.test(relative)) return true;
         }

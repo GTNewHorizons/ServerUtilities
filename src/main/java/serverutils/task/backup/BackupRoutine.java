@@ -7,6 +7,7 @@ import static serverutils.ServerUtilitiesNotifications.BACKUP;
 import java.io.BufferedOutputStream;
 import java.io.EOFException;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
@@ -16,10 +17,12 @@ import java.lang.reflect.Method;
 import java.nio.channels.Channels;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFileAttributeView;
@@ -30,6 +33,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -47,6 +51,8 @@ import java.util.zip.CRC32;
 import java.util.zip.CheckedInputStream;
 import java.util.zip.ZipEntry;
 
+import javax.annotation.Nullable;
+
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.world.MinecraftException;
@@ -54,6 +60,7 @@ import net.minecraft.world.WorldServer;
 import net.minecraft.world.storage.ThreadedFileIOBase;
 import net.minecraftforge.common.DimensionManager;
 
+import org.apache.commons.io.output.CountingOutputStream;
 import org.jetbrains.annotations.NotNull;
 
 import lombok.Builder;
@@ -77,6 +84,10 @@ public class BackupRoutine {
     private static final String DATE_PATTERN = "yyyy-MM-dd-HH-mm-ss";
     /** How many changed files the end-of-backup warning names. */
     private static final int CHANGED_FILES_NAMED = 10;
+    private static final int NOT_ARCHIVED = -1;
+    private static final int UNTRIMMABLE = -1;
+    /** How long to wait for a missing file to come back, as when a mod replaces it with a delete and a rename. */
+    private static final long REPLACE_WAIT_MILLIS = 10;
 
     private static volatile Instant lastSuccessfulBackup = Instant.MIN;
 
@@ -103,6 +114,8 @@ public class BackupRoutine {
     /** Copies player files on demand while the archive is written. */
     private PlayerFileGuard playerFiles;
     private LiveFiles live = LiveFiles.NONE;
+    /** Files the snapshot found deleted since they were listed. */
+    private final Set<WorldFile> deletedBeforeArchive = Collections.newSetFromMap(new IdentityHashMap<>());
     /** ranks.txt and players.txt: outside the world, but snapshotted with it. */
     private final Set<File> serverFiles = new HashSet<>();
     /** When world saving was suspended and every pending write had landed. A world file read live is older. */
@@ -402,7 +415,7 @@ public class BackupRoutine {
                 recordTiming(
                         "file scan",
                         candidates.count() + " files, " + candidates.deferredCount() + " folders left to the worker");
-                long bytes = snapshotFiles(candidates);
+                long bytes = snapshotFiles(candidates, result.deletedFiles);
                 playerFiles = new PlayerFileGuard(spool, candidates.getFiles(PlayerFileGuard::isPlayerFile));
                 PlayerFileGuard.activate(playerFiles);
                 recordTiming(
@@ -446,6 +459,9 @@ public class BackupRoutine {
             candidates = listWorld(false);
         } else {
             List<WorldFile> found = candidates.scanDeferred();
+            for (File gone : candidates.removedDirectories()) {
+                result.deletedFiles.add(FileUtils.getRelativePath(gone) + "/");
+            }
             candidates.removeMatching(options.excludedBackupFiles, options.world.getName(), found);
         }
         if (options.onlyClaimed) keepClaimedRegions(candidates);
@@ -510,42 +526,27 @@ public class BackupRoutine {
                         file.backing().getAbsolutePath());
             }
 
-            List<ChunkDimPos> claims = options.onlyClaimed && options.writeOnlyClaimedChunks ? getClaims(file) : null;
-            if (claims != null && canTrimRegion(file)) {
-                File tempRegionFile = Files.createTempFile(tempFolder.toPath(), "claimed-", ".mca").toFile();
-                try {
-                    int chunks;
-                    try (WorldRegion region = new WorldRegion(file);
-                            WorldRegion tempRegion = new WorldRegion(tempRegionFile, region.dimension)) {
-                        chunks = region.copyTo(tempRegion, claims);
-                    }
+            if (deletedBeforeArchive.contains(file)) continue;
 
+            List<ChunkDimPos> claims = options.onlyClaimed && options.writeOnlyClaimedChunks ? getClaims(file) : null;
+            for (boolean retried = false;; retried = true) {
+                try {
+                    int chunks = archiveFile(file, entry, claims, world, spoolInput, result);
+                    if (chunks != NOT_ARCHIVED) result.newFiles++;
                     if (chunks > 0) {
-                        compressor.addFileToArchive(tempRegionFile, entry);
-                        result.newFiles++;
                         regionCount++;
                         chunkCount += chunks;
                     }
-                } finally {
-                    Files.deleteIfExists(tempRegionFile.toPath());
+                    break;
+                } catch (IOException e) {
+                    if (!wasDeleted(e, file.backing())) throw e;
+                    // A mod replacing the file with a delete and a rename leaves it missing for a moment
+                    if (retried || !reappeared(file.backing())) {
+                        result.deletedFiles.add(entry);
+                        break;
+                    }
                 }
-                continue;
             }
-
-            SpoolEntry captured = snapshot.get(entry);
-            if (captured == null && playerFiles != null) captured = playerFiles.entry(file);
-            if (captured == null) {
-                compressor.addFileToArchive(file.backing(), entry);
-                // Read live on the promise that nothing rewrites it; say so if that was wrong
-                if (spool != null && changedWhileFrozen(file)) {
-                    if (live.contains(file, world)) liveChanged.add(entry);
-                    else if (!SaveGatedFiles.mayChange(file, world)) changed.add(entry);
-                }
-            } else {
-                spoolChannel.position(captured.offset);
-                compressor.addStreamToArchive(spoolInput, new ZipEntry(captured.entry));
-            }
-            result.newFiles++;
         }
 
         if (options.onlyClaimed) {
@@ -556,6 +557,12 @@ public class BackupRoutine {
                     "{} files changed during the backup, so their copies in it may be inconsistent: {}",
                     changed.size(),
                     nameSome(changed));
+        }
+        if (!result.deletedFiles.isEmpty()) {
+            LOGGER.warn(
+                    "{} files were deleted during the backup and are not in it: {}",
+                    result.deletedFiles.size(),
+                    nameSome(result.deletedFiles));
         }
         if (!liveChanged.isEmpty()) {
             LOGGER.warn(
@@ -647,6 +654,7 @@ public class BackupRoutine {
         spoolChannel = null;
         playerFiles = null;
         live = LiveFiles.NONE;
+        deletedBeforeArchive.clear();
         serverFiles.clear();
         dimToRegionToChunkPos.clear();
         timings.clear();
@@ -760,7 +768,7 @@ public class BackupRoutine {
      * Copies the files mods may rewrite while the archive is being written, so the backup sees them as they were while
      * world saving was suspended, and returns how many bytes that took. Save-gated files are read live instead.
      */
-    private long snapshotFiles(BackupCandidates candidates) throws IOException {
+    private long snapshotFiles(BackupCandidates candidates, List<String> deleted) throws IOException {
         Predicate<WorldFile> needsSnapshot = snapshotSelector(
                 options.world.toPath().toAbsolutePath().normalize(),
                 candidates,
@@ -769,16 +777,24 @@ public class BackupRoutine {
 
         File spoolFile = new File(FileUtils.ensureExists(new File(tempFolder, "snapshot")), "world-data.bin");
         byte[] buffer = new byte[64 * 1024];
-        long offset = 0;
-        try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(spoolFile.toPath()), buffer.length)) {
+        // Counts what was written, since a copy cut short by a deletion leaves bytes behind
+        CountingOutputStream output = new CountingOutputStream(
+                new BufferedOutputStream(Files.newOutputStream(spoolFile.toPath()), buffer.length));
+        try (OutputStream closing = output) {
             for (WorldFile file : candidates.getFiles(needsSnapshot)) {
                 ZipEntry captured = new ZipEntry(FileUtils.getRelativePath(file.backing()));
-                offset += captureFile(file, captured, output, buffer);
-                snapshot.put(captured.getName(), new SpoolEntry(captured, offset - captured.getSize()));
+                try {
+                    captureFile(file, captured, output, buffer);
+                } catch (NoSuchFileException e) {
+                    deletedBeforeArchive.add(file);
+                    deleted.add(captured.getName());
+                    continue;
+                }
+                snapshot.put(captured.getName(), new SpoolEntry(captured, output.getByteCount() - captured.getSize()));
             }
         }
         spool = spoolFile;
-        return offset;
+        return output.getByteCount();
     }
 
     /**
@@ -788,7 +804,8 @@ public class BackupRoutine {
     static Predicate<WorldFile> snapshotSelector(Path world, BackupCandidates candidates, Set<File> serverFiles,
             LiveFiles live) throws IOException {
         Path realWorld = world.toRealPath();
-        Map<Path, Boolean> worldDirectories = new HashMap<>();
+        // By the parent's path string, since building a normalized Path per file costs more than the lookup saves
+        Map<String, Boolean> worldDirectories = new HashMap<>();
         return f -> {
             if (f.kind() != WorldFile.Kind.MISC) return false;
             if (f.dimension == null) return serverFiles.contains(f.backing());
@@ -797,14 +814,14 @@ public class BackupRoutine {
             }
             if (!SaveGatedFiles.isSaveGated(f, world) || candidates.isLink(f)) return true;
             // Candidates follow links, so confirm this really is the world's own file and not a link elsewhere
-            return !worldDirectories
-                    .computeIfAbsent(f.backing().toPath().toAbsolutePath().normalize().getParent(), dir -> {
-                        try {
-                            return dir.toRealPath().equals(realWorld.resolve(world.relativize(dir)));
-                        } catch (IOException e) {
-                            return false;
-                        }
-                    });
+            return !worldDirectories.computeIfAbsent(f.backing().getAbsoluteFile().getParent(), parent -> {
+                try {
+                    Path dir = Paths.get(parent).normalize();
+                    return dir.toRealPath().equals(realWorld.resolve(world.relativize(dir)));
+                } catch (IOException e) {
+                    return false;
+                }
+            });
         };
     }
 
@@ -818,9 +835,21 @@ public class BackupRoutine {
         long before = file.mtime();
         for (boolean retried = false;; retried = true) {
             captured.setTime(before);
-            copySnapshotFile(file.backing(), captured, output, buffer);
+            try {
+                copySnapshotFile(file.backing(), captured, output, buffer);
+            } catch (NoSuchFileException missing) {
+                // Back already if a mod replaced it with a delete and a rename. No wait: this may be the server thread.
+                if (retried || !file.backing().exists()) throw missing;
+                before = file.currentMtime();
+                continue;
+            }
             appended += captured.getSize();
-            long after = file.currentMtime();
+            long after;
+            try {
+                after = file.currentMtime();
+            } catch (NoSuchFileException deletedAfterCopy) {
+                return appended;
+            }
             if (after == before) return appended;
             // Size and checksum cannot tell a same-length rewrite from an untouched file; only the time can.
             if (retried || !file.isListed()) {
@@ -828,6 +857,27 @@ public class BackupRoutine {
             }
             before = after;
         }
+    }
+
+    /**
+     * Whether a copy failed because the file was deleted since it was listed. On Windows a deleted file can linger,
+     * refusing to open, until every handle on it is closed.
+     */
+    static boolean wasDeleted(IOException e, File file) {
+        return e instanceof NoSuchFileException
+                || (e instanceof FileNotFoundException || e instanceof AccessDeniedException) && !file.exists();
+    }
+
+    /** Whether a file found deleted is there again after a moment, as when a mod replaced it. */
+    static boolean reappeared(File file) throws InterruptedIOException {
+        if (file.exists()) return true;
+        try {
+            Thread.sleep(REPLACE_WAIT_MILLIS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Backup cancelled");
+        }
+        return file.exists();
     }
 
     /** Appends the file to the spool and records its size and checksum on {@code captured}. */
@@ -911,11 +961,65 @@ public class BackupRoutine {
         return folders;
     }
 
-    /** RegionFile opens read-write and pads malformed files in its constructor, so those are never opened. */
-    private static boolean canTrimRegion(WorldFile file) {
-        long size = file.size();
+    /**
+     * Adds one world file to the archive. Returns how many claimed chunks a trimmed region kept, 0 for a file added
+     * whole, or {@link #NOT_ARCHIVED} for a claimed region without claimed chunks.
+     */
+    private int archiveFile(WorldFile file, String entry, @Nullable List<ChunkDimPos> claims, Path world,
+            @Nullable InputStream spoolInput, BackupResult.Save result) throws IOException {
+        if (claims != null) {
+            int chunks = archiveClaimedChunks(file, entry, claims);
+            if (chunks == 0) return NOT_ARCHIVED;
+            if (chunks > 0) return chunks;
+        }
+
+        SpoolEntry captured = snapshot.get(entry);
+        if (captured == null && playerFiles != null) captured = playerFiles.entry(file);
+        if (captured == null) {
+            compressor.addFileToArchive(file.backing(), entry);
+            // Read live on the promise that nothing rewrites it; say so if that was wrong
+            if (spool != null && changedWhileFrozen(file)) {
+                if (live.contains(file, world)) result.liveFilesChanged.add(entry);
+                else if (!SaveGatedFiles.mayChange(file, world)) result.changedFiles.add(entry);
+            }
+        } else {
+            spoolChannel.position(captured.offset);
+            compressor.addStreamToArchive(spoolInput, new ZipEntry(captured.entry));
+        }
+        return 0;
+    }
+
+    /**
+     * Adds only the claimed chunks of a region, and returns how many there were, or {@link #UNTRIMMABLE} for a region
+     * to add whole. Works on a copy: RegionFile opens read-write, so it would create a region deleted meanwhile and pad
+     * a malformed one.
+     */
+    private int archiveClaimedChunks(WorldFile file, String entry, List<ChunkDimPos> claims) throws IOException {
+        File source = Files.createTempFile(tempFolder.toPath(), "region-", ".mca").toFile();
+        File trimmed = Files.createTempFile(tempFolder.toPath(), "claimed-", ".mca").toFile();
+        try {
+            try (InputStream input = ICompress.openForReading(file.backing());
+                    OutputStream output = Files.newOutputStream(source.toPath())) {
+                ICompress.copyInterruptibly(input, output);
+            }
+            if (!canTrimRegion(file.backing(), source.length())) return UNTRIMMABLE;
+
+            int chunks;
+            try (WorldRegion region = new WorldRegion(source, file.dimension);
+                    WorldRegion claimed = new WorldRegion(trimmed, file.dimension)) {
+                chunks = region.copyTo(claimed, claims);
+            }
+            if (chunks > 0) compressor.addFileToArchive(trimmed, entry);
+            return chunks;
+        } finally {
+            Files.deleteIfExists(source.toPath());
+            Files.deleteIfExists(trimmed.toPath());
+        }
+    }
+
+    private static boolean canTrimRegion(File region, long size) {
         if (size >= 8192 && size % 4096 == 0) return true;
-        LOGGER.warn("Cannot trim malformed region {}; copying it unchanged", file.backing());
+        LOGGER.warn("Cannot trim malformed region {}; copying it unchanged", region);
         return false;
     }
 

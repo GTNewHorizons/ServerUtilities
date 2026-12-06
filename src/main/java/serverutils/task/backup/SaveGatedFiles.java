@@ -99,6 +99,8 @@ final class SaveGatedFiles {
     /** The file's path below the world folder, or null if it is somewhere else. */
     @Nullable
     private static String[] relativePath(WorldFile file, Path world) {
+        String known = file.worldPath();
+        if (known != null) return known.split("/");
         Path path = file.backing().toPath().toAbsolutePath().normalize();
         if (!path.startsWith(world)) return null;
         Path relative = world.relativize(path);

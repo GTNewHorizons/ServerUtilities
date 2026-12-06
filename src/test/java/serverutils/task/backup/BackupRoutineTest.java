@@ -738,7 +738,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     }
 
     @Test
-    public void snapshotFiles_WhenFileIsMissing_FailsBackup() throws IOException {
+    public void snapshotFiles_WhenFileIsDeleted_LeavesItOutAndReportsIt() throws IOException {
         File deleted = new File(world, "level.dat") {
 
             @Override
@@ -752,12 +752,181 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         mockCandidates(deleted);
         BackupResult.Save result = routine.save();
 
-        assertTrue(result.error instanceof NoSuchFileException);
-        assertEquals(deleted.getPath(), result.error.getMessage());
-        assertNull(result.destination);
+        assertNull(result.error);
+        assertEquals(Collections.singletonList(FileUtils.getRelativePath(deleted)), result.deletedFiles);
         assertNoTempFolders(null);
         assertFalse(BackupRoutine.isWorldSavingSuspended());
         verify(compressor, times(0)).addFileToArchive(any(), any());
+    }
+
+    @Test
+    public void snapshotFiles_WhenDeletedBeforeARetriedCopy_LaterFilesKeepTheirContents() throws Exception {
+        options.snapshotMetaFiles = true;
+        File retried = new File(world, "level.dat") {
+
+            private int copies;
+
+            @Override
+            public Path toPath() {
+                // Deleted after its first copy was rejected, just before the retry opens it
+                for (StackTraceElement frame : new Throwable().getStackTrace()) {
+                    if (frame.getMethodName().equals("copySnapshotFile") && ++copies == 2) FileUtils.delete(this);
+                    if (frame.getMethodName().equals("copySnapshotFile")) break;
+                }
+                return super.toPath();
+            }
+        };
+        Files.write(retried.toPath(), new byte[100_000]);
+        File later = new File(world, "data/later.dat");
+        FileUtils.ensureExists(later.getParentFile());
+        Files.write(later.toPath(), new byte[] { 5, 6, 7 });
+
+        BackupCandidates candidates = mockCandidates(retried, later);
+        WorldFile first = candidates.getFiles().get(0);
+        first.listedModified = Files.getLastModifiedTime(retried.toPath()).toMillis() - 10_000;
+
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.singletonList(FileUtils.getRelativePath(retried)), result.deletedFiles);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            assertNull(zip.getEntry(FileUtils.getRelativePath(retried)));
+            assertArchived(zip, "later", "data/later.dat", new byte[] { 5, 6, 7 });
+        }
+    }
+
+    @Test
+    public void archive_FilesDeletedDuringBackup_AreLeftOutAndReported() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        // Read live, read live from live_backup_files, and copied on demand by the player guard
+        String[] deleted = { "data/villages.dat", "opencomputers/drive/init.lua",
+                "playerdata/" + UUID.randomUUID() + ".dat" };
+        String[] kept = { "data/Forestry.dat", "opencomputers/drive/other.lua", "playerdata/other.dat" };
+        for (String name : deleted) writeNamed(name);
+        for (String name : kept) writeNamed(name);
+
+        int previousLevel = ServerUtilitiesConfig.backups.compression_level;
+        try {
+            for (boolean legacy : new boolean[] { false, true }) {
+                for (int level : new int[] { 0, 1 }) {
+                    String label = (legacy ? "legacy" : "commons") + " level " + level;
+                    ServerUtilitiesConfig.backups.compression_level = level;
+                    for (String name : deleted) writeNamed(name);
+
+                    ICompress spy = spy(legacy ? new LegacyCompressor() : new CommonsCompressor());
+                    doAnswer(call -> {
+                        for (String name : deleted) Files.delete(new File(world, name).toPath());
+                        return call.callRealMethod();
+                    }).when(spy).createOutputStream(any());
+
+                    BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+                    assertNull(label, result.error);
+                    List<String> expected = new ArrayList<>();
+                    for (String name : deleted) expected.add(FileUtils.getRelativePath(new File(world, name)));
+                    assertEquals(label, sorted(expected), sorted(result.deletedFiles));
+
+                    try (ZipFile zip = new ZipFile(result.destination)) {
+                        for (String name : deleted) {
+                            assertNull(
+                                    label + ": " + name,
+                                    zip.getEntry(FileUtils.getRelativePath(new File(world, name))));
+                        }
+                        for (String name : kept)
+                            assertArchived(zip, label, name, name.getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+            }
+        } finally {
+            ServerUtilitiesConfig.backups.compression_level = previousLevel;
+        }
+    }
+
+    @Test
+    public void archive_FileMissingForAMoment_IsReadAgain() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        // Read live, read live from live_backup_files, and copied on demand by the player guard
+        String[] replaced = { "data/villages.dat", "opencomputers/drive/init.lua",
+                "playerdata/" + UUID.randomUUID() + ".dat" };
+        for (String name : replaced) writeNamed(name);
+        Set<String> missingOnce = new HashSet<>();
+        for (String name : replaced) missingOnce.add(FileUtils.getRelativePath(new File(world, name)));
+
+        ICompress spy = spy(new CommonsCompressor());
+        // As if each was caught between the delete and the rename of a replacement
+        doAnswer(call -> {
+            if (missingOnce.remove(call.<String>getArgument(1))) throw new NoSuchFileException("replacing");
+            return call.callRealMethod();
+        }).when(spy).addFileToArchive(any(), any());
+        doAnswer(call -> {
+            if (missingOnce.remove(call.<ZipEntry>getArgument(1).getName())) throw new NoSuchFileException("replacing");
+            return call.callRealMethod();
+        }).when(spy).addStreamToArchive(any(), any());
+
+        BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.emptyList(), result.deletedFiles);
+        assertEquals(Collections.emptySet(), missingOnce);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            for (String name : replaced) assertArchived(zip, name, name, name.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void snapshotFiles_FileMissingForAMoment_IsCopiedAgain() throws Exception {
+        options.snapshotMetaFiles = true;
+        File replaced = new File(world, "level.dat") {
+
+            private boolean missed;
+
+            @Override
+            public Path toPath() {
+                // The first copy opens it between the delete and the rename of a replacement
+                for (StackTraceElement frame : new Throwable().getStackTrace()) {
+                    if (frame.getMethodName().equals("copySnapshotFile") && !missed) {
+                        missed = true;
+                        return super.toPath().resolveSibling("level.dat.replacing");
+                    }
+                }
+                return super.toPath();
+            }
+        };
+        Files.write(replaced.toPath(), new byte[] { 1, 2, 3 });
+
+        mockCandidates(replaced);
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.emptyList(), result.deletedFiles);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            assertArchived(zip, "replaced", "level.dat", new byte[] { 1, 2, 3 });
+        }
+    }
+
+    @Test
+    public void claimOnly_RegionDeletedDuringBackup_IsReportedAndNotRecreated() throws Exception {
+        options.writeOnlyClaimedChunks = true;
+        options.onlyClaimed = true;
+        WorldFile region = WorldFile.from(BackupCandidates.OVERWORLD, world, "region/r.0.0.mca");
+        writeToRegion(region, 0, 0, "claimed");
+        claim(new ChunkDimPos(0, 0, 0));
+
+        ICompress spy = spy(new CommonsCompressor());
+        doAnswer(call -> {
+            Files.delete(region.backing().toPath());
+            return call.callRealMethod();
+        }).when(spy).createOutputStream(any());
+
+        BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.singletonList(region.runtimeRelativePath()), result.deletedFiles);
+        assertFalse("trimming must not create it again", region.backing().exists());
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            assertNull(zip.getEntry(region.runtimeRelativePath()));
+        }
     }
 
     @Test
@@ -889,7 +1058,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         byte[] previous = { 7, 8, 9 };
 
         for (boolean legacy : new boolean[] { false, true }) {
-            for (String failure : new String[] { "missing-live", "cancel", "close" }) {
+            for (String failure : new String[] { "unreadable-live", "cancel", "close" }) {
                 String label = (legacy ? "legacy " : "commons ") + failure;
 
                 // Stable mod data is read live while archiving, after the snapshot was taken
@@ -899,11 +1068,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
                 Files.write(archive.toPath(), previous);
 
                 ICompress spy = spy(legacy ? new LegacyCompressor() : new CommonsCompressor());
-                if (failure.equals("missing-live")) {
-                    doAnswer(call -> {
-                        Files.deleteIfExists(live.toPath());
-                        return call.callRealMethod();
-                    }).when(spy).addFileToArchive(any(), any());
+                if (failure.equals("unreadable-live")) {
+                    doThrow(new IOException("injected read failure")).when(spy).addFileToArchive(any(), any());
                 }
                 if (failure.equals("cancel")) {
                     doAnswer(call -> {

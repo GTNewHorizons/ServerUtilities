@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.nio.file.Files;
 import java.util.concurrent.Callable;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedInputStream;
@@ -48,6 +49,14 @@ public interface ICompress extends AutoCloseable {
         if (checked.getChecksum().getValue() != entry.getCrc()) {
             throw new IOException("Backup snapshot checksum mismatch: " + entry.getName());
         }
+    }
+
+    /**
+     * Opens a file the server may be using. Unlike FileInputStream, this lets mods delete or rename over it meanwhile
+     * on Windows, and a missing file throws NoSuchFileException.
+     */
+    static InputStream openForReading(File file) throws IOException {
+        return Files.newInputStream(file.toPath());
     }
 
     static void copyInterruptibly(InputStream input, OutputStream output) throws IOException {

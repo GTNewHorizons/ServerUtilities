@@ -59,6 +59,7 @@ public class BackupCandidates {
     @Nullable
     private BiPredicate<String, String> deferral;
     private final List<Deferred> deferred = new ArrayList<>();
+    private final List<File> removed = new ArrayList<>();
     /** Where {@link #scanDeferred} collects what it finds, null outside of it. */
     @Nullable
     private List<WorldFile> found;
@@ -99,9 +100,14 @@ public class BackupCandidates {
         return deferred.size();
     }
 
+    /** The deferred directories {@link #scanDeferred} found deleted. */
+    public List<File> removedDirectories() {
+        return removed;
+    }
+
     /**
-     * Lists the directories the first scan left, and returns the files found there. A deferred directory that no longer
-     * exists fails the scan, as a file that disappears before it is archived fails the backup.
+     * Lists the directories the first scan left, and returns the files found there. A deferred directory deleted since
+     * the first scan is skipped and listed in {@link #removedDirectories}.
      */
     public List<WorldFile> scanDeferred() throws IOException {
         found = new ArrayList<>();
@@ -113,7 +119,8 @@ public class BackupCandidates {
                 try {
                     scan(directory.directory, directory.real, directory.dimensionRoot, directory.dimension);
                 } catch (NoSuchFileException gone) {
-                    throw new IOException("Directory removed during backup: " + directory.directory, gone);
+                    if (Files.exists(directory.directory.toPath())) throw gone;
+                    removed.add(directory.directory);
                 }
             }
             return found;
@@ -312,6 +319,7 @@ public class BackupCandidates {
                         WorldFile file = WorldFile
                                 .from(dimension, dimensionRoot, relativeToWorld ? scanRoot : dimensionRoot, child);
                         file.listedModified = attributes.lastModifiedTime().toMillis();
+                        file.worldRelative = relativeToWorld;
                         if (known.add(child.toPath().toAbsolutePath().normalize())) {
                             files.add(file);
                             if (link) links.add(child);

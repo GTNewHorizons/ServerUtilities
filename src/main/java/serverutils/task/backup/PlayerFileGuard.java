@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -55,7 +56,7 @@ public final class PlayerFileGuard {
     private final FileChannel channel;
     private final OutputStream output;
     private final byte[] buffer = new byte[64 * 1024];
-    private boolean closed;
+    private volatile boolean closed;
 
     PlayerFileGuard(File spool, Collection<WorldFile> files) throws IOException {
         for (WorldFile file : files) {
@@ -128,7 +129,8 @@ public final class PlayerFileGuard {
 
     /**
      * Where the file's bytes from before any player save during the backup sit in the spool, copying them first if
-     * needed, or null if this guard doesn't cover the file.
+     * needed, or null if this guard doesn't cover the file. Throws {@link NoSuchFileException} if the file was deleted
+     * before it could be copied and isn't back.
      */
     @Nullable
     BackupRoutine.SpoolEntry entry(WorldFile file) throws IOException {
@@ -136,6 +138,7 @@ public final class PlayerFileGuard {
         if (slot == null) return null;
         synchronized (slot) {
             stage(file, slot);
+            if (slot.failure instanceof NoSuchFileException deleted) throw deleted;
             if (slot.failure != null) {
                 throw new IOException("Could not copy " + file.backing() + " before it was saved", slot.failure);
             }
@@ -145,11 +148,20 @@ public final class PlayerFileGuard {
 
     private void stage(WorldFile file, Slot slot) {
         synchronized (slot) {
-            if (slot.entry != null || slot.failure != null) return;
+            if (slot.entry != null) return;
+            // A file found missing may be back, if a mod replaced it with a delete and a rename
+            if (slot.failure != null && !(slot.failure instanceof NoSuchFileException && file.backing().exists())) {
+                return;
+            }
+            slot.failure = null;
             try {
                 slot.entry = append(file);
+            } catch (NoSuchFileException e) {
+                // Reported with the backup's other deleted files
+                slot.failure = e;
             } catch (IOException | RuntimeException e) {
-                LOGGER.warn("Could not copy {} for the backup before it was saved", file.backing(), e);
+                // A save racing the end of the backup needs no copy
+                if (!closed) LOGGER.warn("Could not copy {} for the backup before it was saved", file.backing(), e);
                 slot.failure = e;
             }
         }
