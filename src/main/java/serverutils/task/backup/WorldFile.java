@@ -20,6 +20,8 @@ public final class WorldFile {
     public final String dimension;
 
     long listedModified = -1;
+    /** The modification time of the version the backup copied up front, read as {@link #currentMtime()} reads it. */
+    long copiedModified = -1;
     /** Set when {@link #relativePath} is relative to the world folder, as a world-relative scan lists it. */
     boolean worldRelative;
 

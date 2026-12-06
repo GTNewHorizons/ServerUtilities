@@ -164,6 +164,12 @@ public class ServerUtilitiesConfig {
         @Config.Comment("Print a message in console every time a chunk is forced or unforced. Recommended to be off, because spam.")
         @Config.DefaultBoolean(false)
         public boolean log_chunkloading;
+
+        @Config.Comment("""
+                Log which files a backup copied up front were written while it ran, and where each write it copied first or held back came from. \
+                For finding mods that write world files outside world saves. Without this, the list of files goes to the debug log (fml-server-latest.log) only.""")
+        @Config.DefaultBoolean(false)
+        public boolean log_backup_writes;
     }
 
     public static class AutoShutdown {

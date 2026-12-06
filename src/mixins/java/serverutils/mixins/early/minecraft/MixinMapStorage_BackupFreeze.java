@@ -16,6 +16,6 @@ public abstract class MixinMapStorage_BackupFreeze {
     // bound jars). The data stays dirty in memory, and the first world save after the backup writes it.
     @Inject(method = "saveAllData", at = @At("HEAD"), cancellable = true, require = 1)
     private void serverutilities$holdDuringBackup(CallbackInfo ci) {
-        if (BackupRoutine.isSavingFrozen()) ci.cancel();
+        if (BackupRoutine.holdDirectSave()) ci.cancel();
     }
 }

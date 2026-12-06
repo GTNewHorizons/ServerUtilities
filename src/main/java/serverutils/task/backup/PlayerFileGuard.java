@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 
 import javax.annotation.Nullable;
@@ -57,8 +58,16 @@ public final class PlayerFileGuard {
     private final OutputStream output;
     private final byte[] buffer = new byte[64 * 1024];
     private volatile boolean closed;
+    private final boolean logWrites;
+    private final AtomicInteger copiedBeforeWrite = new AtomicInteger();
 
     PlayerFileGuard(File spool, Collection<WorldFile> files) throws IOException {
+        this(spool, files, false);
+    }
+
+    /** With {@code logWrites}, logs where each write the guard copied files for came from. */
+    PlayerFileGuard(File spool, Collection<WorldFile> files, boolean logWrites) throws IOException {
+        this.logWrites = logWrites;
         for (WorldFile file : files) {
             byKey.computeIfAbsent(key(file.name()), k -> new ArrayList<>()).add(file);
             slots.put(file, new Slot());
@@ -119,12 +128,27 @@ public final class PlayerFileGuard {
     }
 
     void stagePlayer(@Nullable UUID id, String name) {
+        int copied = 0;
         for (String key : new String[] { id == null ? null : id.toString(), name }) {
             if (key == null) continue;
             for (WorldFile file : byKey.getOrDefault(key(key), Collections.emptyList())) {
-                stage(file, slots.get(file));
+                if (stage(file, slots.get(file))) copied++;
             }
         }
+        if (copied == 0) return;
+        copiedBeforeWrite.addAndGet(copied);
+        if (logWrites) {
+            LOGGER.info(
+                    "Copied {} files of player {} for the backup before a write",
+                    copied,
+                    name,
+                    new Throwable("Write from"));
+        }
+    }
+
+    /** How many files the hooks copied right before something wrote them. */
+    int copiedBeforeWrite() {
+        return copiedBeforeWrite.get();
     }
 
     /**
@@ -146,16 +170,18 @@ public final class PlayerFileGuard {
         }
     }
 
-    private void stage(WorldFile file, Slot slot) {
+    /** Copies the file unless that was done or failed for good already. Returns whether this call copied it. */
+    private boolean stage(WorldFile file, Slot slot) {
         synchronized (slot) {
-            if (slot.entry != null) return;
+            if (slot.entry != null) return false;
             // A file found missing may be back, if a mod replaced it with a delete and a rename
             if (slot.failure != null && !(slot.failure instanceof NoSuchFileException && file.backing().exists())) {
-                return;
+                return false;
             }
             slot.failure = null;
             try {
                 slot.entry = append(file);
+                return true;
             } catch (NoSuchFileException e) {
                 // Reported with the backup's other deleted files
                 slot.failure = e;
@@ -164,6 +190,7 @@ public final class PlayerFileGuard {
                 if (!closed) LOGGER.warn("Could not copy {} for the backup before it was saved", file.backing(), e);
                 slot.failure = e;
             }
+            return false;
         }
     }
 

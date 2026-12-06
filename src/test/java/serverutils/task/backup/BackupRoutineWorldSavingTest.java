@@ -226,6 +226,7 @@ public class BackupRoutineWorldSavingTest {
         doAnswer(invocation -> {
             // The suspending save writes world data itself, so it must not be held back
             assertFalse(BackupRoutine.isSavingFrozen());
+            assertFalse(BackupRoutine.holdDirectSave());
             return null;
         }).when(world).saveAllChunks(true, null);
         assertFalse(BackupRoutine.isSavingFrozen());
@@ -233,11 +234,13 @@ public class BackupRoutineWorldSavingTest {
         suspend(owner);
         verify(world).saveAllChunks(true, null);
         assertTrue(BackupRoutine.isSavingFrozen());
+        assertTrue(BackupRoutine.holdDirectSave());
 
         BackupRoutine.resumeWorldSaving(new Object());
         assertTrue("Only the owner resumes", BackupRoutine.isSavingFrozen());
         BackupRoutine.resumeWorldSaving(owner);
         assertFalse(BackupRoutine.isSavingFrozen());
+        assertFalse(BackupRoutine.holdDirectSave());
     }
 
     @Test

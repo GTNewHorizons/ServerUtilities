@@ -1282,6 +1282,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
 
         ICompress spy = spy(new CommonsCompressor());
         doAnswer(call -> {
+            Thread.sleep(10);
             PlayerFileGuard.onPlayerSave(id, "Steve");
             for (String name : saved) Files.write(new File(world, name).toPath(), new byte[] { 99 });
             // Not copied up front, so a write no hook saw is read as the worker finds it
@@ -1295,6 +1296,9 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
             for (String name : saved) assertArchived(zip, "saved", name, name.getBytes(StandardCharsets.UTF_8));
             assertArchived(zip, "unhooked", unhooked, new byte[] { 99 });
         }
+        assertEquals(entries(new String[] { unhooked }), result.changedFiles);
+        assertEquals(saved.length, result.playerFilesCopiedBeforeWrite);
+        assertEquals(Collections.emptyList(), result.writtenFiles);
 
         // The hooks do nothing once the backup has ended
         PlayerFileGuard.onPlayerSave(id, "Steve");
@@ -1304,8 +1308,10 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     public void snapshotFiles_FilesReadLiveThatChange_AreReported() throws Exception {
         options.snapshotMetaFiles = true;
         options.world = world;
-        String[] reported = { "level.dat", "data/villages.dat", "betterquesting/QuestDatabase.json" };
-        String[] quiet = { "buildcraft/zonemap/world/r0,0.nbt", "playerdata/player.dat", "DIM7/region/r.0.0.mca",
+        // Player files are copied before every write the hooks see, so this one was written without them
+        String[] reported = { "level.dat", "data/villages.dat", "betterquesting/QuestDatabase.json",
+                "playerdata/player.dat" };
+        String[] quiet = { "buildcraft/zonemap/world/r0,0.nbt", "DIM7/region/r.0.0.mca",
                 "opencomputers/state/0/1.2/screen_buffer" };
         String tempora = "tempora/databases/blocks.db";
         String[] live = { "DIM7/data/DistantHorizons.sqlite-wal", "opencomputers/drive/init.lua" };
@@ -1343,6 +1349,53 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         assertNull(result.error);
         assertEquals(Collections.emptyList(), result.changedFiles);
         assertEquals(Collections.emptyList(), result.liveFilesChanged);
+    }
+
+    @Test
+    public void upFrontCopies_WrittenDuringBackup_AreListedButNotReported() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        String[] written = { "data/idcounts.dat", "AE2/compass/0_0_0.dat", "AE2/settings.cfg" };
+        String deleted = "QuestLoot.json";
+        String untouched = "DIM7/data/idcounts.dat";
+        for (String name : written) writeNamed(name);
+        writeNamed(deleted);
+        writeNamed(untouched);
+
+        ICompress spy = spy(new CommonsCompressor());
+        doAnswer(call -> {
+            Thread.sleep(10);
+            for (String name : written) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+            Files.delete(new File(world, deleted).toPath());
+            return call.callRealMethod();
+        }).when(spy).createOutputStream(any());
+
+        BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+        assertNull(result.error);
+        List<String> expected = new ArrayList<>(Arrays.asList(written));
+        expected.add(deleted);
+        assertEquals(entries(expected.toArray(new String[0])), sorted(result.writtenFiles));
+        assertEquals(Collections.emptyList(), result.changedFiles);
+        assertEquals(Collections.emptyList(), result.deletedFiles);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            for (String name : written) assertArchived(zip, "written", name, name.getBytes(StandardCharsets.UTF_8));
+            assertArchived(zip, "deleted", deleted, deleted.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void nameFolders_NamesFoldersLargestFirstAndLoneFilesByName() {
+        assertEquals(
+                "w/b/ (3 files), w/a/ (2 files), w/c.dat, w/d/e.dat",
+                BackupRoutine.nameFolders(
+                        Arrays.asList("w/a/1", "w/d/e.dat", "w/b/1", "w/a/2", "w/b/2", "w/c.dat", "w/b/3")));
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 12; i++) many.add("w/f" + i + "/a.dat");
+        many.add("w/x/1");
+        many.add("w/x/2");
+        String named = BackupRoutine.nameFolders(many);
+        assertTrue(named, named.startsWith("w/x/ (2 files), w/f0/a.dat, "));
+        assertTrue(named, named.endsWith(", ..."));
     }
 
     private List<String> entries(String[] names) {

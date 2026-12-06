@@ -80,6 +80,9 @@ public class PlayerFileGuardTest {
 
         PlayerFileGuard.onPlayerSave(id, "Steve");
         long staged = spool.length();
+        assertEquals(3, guard.copiedBeforeWrite());
+        PlayerFileGuard.onPlayerSave(id, "Steve");
+        assertEquals("staged files count once", 3, guard.copiedBeforeWrite());
         for (WorldFile file : new WorldFile[] { dat, baubles, stats, other }) {
             Files.write(file.backing().toPath(), new byte[] { 99 });
         }
@@ -116,6 +119,7 @@ public class PlayerFileGuardTest {
         long length = spool.length();
         PlayerFileGuard.onPlayerSave(id, "Steve");
         assertEquals(length, spool.length());
+        assertEquals(0, guard.copiedBeforeWrite());
     }
 
     @Test

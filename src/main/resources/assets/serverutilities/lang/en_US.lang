@@ -131,6 +131,7 @@ serverutilities.debugging.dev_sidebar_buttons=Dev-only Sidebar Buttons
 serverutilities.debugging.gui_widget_bounds=GUI Widget Bounds
 serverutilities.debugging.log_events=Log Events
 serverutilities.debugging.log_chunkloading=Log Chunkloading
+serverutilities.debugging.log_backup_writes=Log Writes During Backups
 
 serverutilities.login=Login
 serverutilities.login.enable_motd=Enable MOTD

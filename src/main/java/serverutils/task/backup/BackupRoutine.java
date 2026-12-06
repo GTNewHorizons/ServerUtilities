@@ -2,6 +2,7 @@ package serverutils.task.backup;
 
 import static serverutils.ServerUtilities.LOGGER;
 import static serverutils.ServerUtilitiesConfig.backups;
+import static serverutils.ServerUtilitiesConfig.debugging;
 import static serverutils.ServerUtilitiesNotifications.BACKUP;
 
 import java.io.BufferedOutputStream;
@@ -34,6 +35,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -44,6 +46,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.function.IntFunction;
@@ -64,6 +67,7 @@ import net.minecraft.world.storage.ThreadedFileIOBase;
 import net.minecraftforge.common.DimensionManager;
 
 import org.apache.commons.io.output.CountingOutputStream;
+import org.apache.logging.log4j.Level;
 import org.jetbrains.annotations.NotNull;
 
 import lombok.Builder;
@@ -102,6 +106,10 @@ public class BackupRoutine {
     private static volatile boolean savingFrozen;
     /** Dimensions whose unload waits for saving to resume, since unloading saves the world first. */
     private static final Set<Integer> deferredUnloads = new LinkedHashSet<>();
+    /** Whether the running backup logs where the writes it holds back come from. */
+    private static volatile boolean logWrites;
+    /** The stacks of the held saves already logged during this backup. */
+    private static final Set<String> loggedHolds = ConcurrentHashMap.newKeySet();
 
     private final Map<String, Duration> timings = new LinkedHashMap<>();
     private final Map<String, String> timingDetails = new HashMap<>();
@@ -118,6 +126,8 @@ public class BackupRoutine {
     private FileChannel spoolChannel;
     /** Copies player files on demand while the archive is written. */
     private PlayerFileGuard playerFiles;
+    /** The archived entries that came from the up-front copy. */
+    private final Map<String, WorldFile> copiedUpFront = new LinkedHashMap<>();
     private LiveFiles live = LiveFiles.NONE;
     /** Files the snapshot found deleted since they were listed. */
     private final Set<WorldFile> deletedBeforeArchive = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -182,6 +192,18 @@ public class BackupRoutine {
     /** Whether a backup has world saving suspended and its own save is done, so world data must not be saved now. */
     public static boolean isSavingFrozen() {
         return savingFrozen;
+    }
+
+    /** Whether a save a mod calls directly must wait for the backup to end. Logs each new caller if asked to. */
+    public static boolean holdDirectSave() {
+        if (!savingFrozen) return false;
+        if (logWrites) {
+            Throwable caller = new Throwable("Held save called from");
+            if (loggedHolds.add(Arrays.toString(caller.getStackTrace()))) {
+                LOGGER.info("Holding back a world data save until the backup ends", caller);
+            }
+        }
+        return true;
     }
 
     /** Keeps a dimension that loads during a backup from saving until the backup finishes. */
@@ -262,6 +284,7 @@ public class BackupRoutine {
                 worldSaveStates.clear();
                 worldSavingOwner = null;
                 savingFrozen = false;
+                loggedHolds.clear();
             }
         }
     }
@@ -421,6 +444,7 @@ public class BackupRoutine {
     private boolean preroutine(BackupResult.Save result) {
         boolean prepared = false;
         try {
+            logWrites = options.logWrites;
             savedWorlds = universe.server.worldServers.clone();
             if (afterAutosave) {
                 // The autosave saved the players, then every world with saving on
@@ -482,7 +506,10 @@ public class BackupRoutine {
                         "file scan",
                         candidates.count() + " files, " + candidates.deferredCount() + " folders left to the worker");
                 long bytes = snapshotFiles(candidates, result.deletedFiles);
-                playerFiles = new PlayerFileGuard(spool, candidates.getFiles(PlayerFileGuard::isPlayerFile));
+                playerFiles = new PlayerFileGuard(
+                        spool,
+                        candidates.getFiles(PlayerFileGuard::isPlayerFile),
+                        options.logWrites);
                 PlayerFileGuard.activate(playerFiles);
                 recordTiming(
                         "file snapshot",
@@ -624,6 +651,7 @@ public class BackupRoutine {
         if (options.onlyClaimed) {
             LOGGER.info("Backed up {} regions containing {} claimed chunks", regionCount, chunkCount);
         }
+        logWritesDuringBackup(result);
         if (!changed.isEmpty()) {
             LOGGER.warn(
                     "{} files changed during the backup, so their copies in it may be inconsistent: {}",
@@ -728,6 +756,7 @@ public class BackupRoutine {
         live = LiveFiles.NONE;
         deletedBeforeArchive.clear();
         serverFiles.clear();
+        copiedUpFront.clear();
         savedWorlds = new WorldServer[0];
         dimToRegionToChunkPos.clear();
         timings.clear();
@@ -922,9 +951,13 @@ public class BackupRoutine {
             try {
                 after = file.currentMtime();
             } catch (NoSuchFileException deletedAfterCopy) {
+                file.copiedModified = before;
                 return appended;
             }
-            if (after == before) return appended;
+            if (after == before) {
+                file.copiedModified = before;
+                return appended;
+            }
             // Size and checksum cannot tell a same-length rewrite from an untouched file; only the time can.
             if (retried || !file.isListed()) {
                 throw new IOException("File changed during backup snapshot: " + file.backing());
@@ -980,6 +1013,57 @@ public class BackupRoutine {
             this.entry = entry;
             this.offset = offset;
         }
+    }
+
+    /**
+     * Lists the files copied up front that something wrote during the backup. Those writes are harmless here, but every
+     * writer behind them must be guarded before the up-front copy can go. Only in the debug log unless asked for.
+     */
+    private void logWritesDuringBackup(BackupResult.Save result) {
+        List<String> written = result.writtenFiles;
+        copiedUpFront.forEach((entry, file) -> {
+            try {
+                if (file.currentMtime() != file.copiedModified) written.add(entry);
+            } catch (NoSuchFileException deleted) {
+                written.add(entry);
+            } catch (IOException e) {
+                LOGGER.debug("Could not check whether {} changed during the backup", file.backing(), e);
+            }
+        });
+        if (playerFiles != null) result.playerFilesCopiedBeforeWrite = playerFiles.copiedBeforeWrite();
+
+        Level level = options.logWrites ? Level.INFO : Level.DEBUG;
+        if (!written.isEmpty()) {
+            LOGGER.log(
+                    level,
+                    "{} files the backup copied up front were written or deleted while it ran, outside world saves. It has their earlier copies: {}",
+                    written.size(),
+                    nameFolders(written));
+        }
+        if (result.playerFilesCopiedBeforeWrite > 0) {
+            LOGGER.log(
+                    level,
+                    "The backup copied {} player files right before they were written",
+                    result.playerFilesCopiedBeforeWrite);
+        }
+    }
+
+    /** Names the folders the entries are in, largest first, or the entry itself when it is alone in its folder. */
+    static String nameFolders(List<String> entries) {
+        Map<String, List<String>> folders = new HashMap<>();
+        for (String entry : entries) {
+            folders.computeIfAbsent(entry.substring(0, entry.lastIndexOf('/') + 1), f -> new ArrayList<>()).add(entry);
+        }
+        List<Map.Entry<String, List<String>>> sorted = new ArrayList<>(folders.entrySet());
+        sorted.sort(
+                Comparator.comparingInt((Map.Entry<String, List<String>> f) -> -f.getValue().size())
+                        .thenComparing(Map.Entry::getKey));
+        List<String> named = new ArrayList<>();
+        for (Map.Entry<String, List<String>> folder : sorted) {
+            List<String> files = folder.getValue();
+            named.add(files.size() == 1 ? files.get(0) : folder.getKey() + " (" + files.size() + " files)");
+        }
+        return nameSome(named);
     }
 
     private static String nameSome(List<String> entries) {
@@ -1048,7 +1132,15 @@ public class BackupRoutine {
         }
 
         SpoolEntry captured = snapshot.get(entry);
-        if (captured == null && playerFiles != null) captured = playerFiles.entry(file);
+        if (captured != null) {
+            copiedUpFront.put(entry, file);
+        } else if (playerFiles != null) {
+            captured = playerFiles.entry(file);
+            // The hooks copy a player's files before each write they see, so this one was written without them
+            if (captured != null && file.isListed() && file.copiedModified != file.mtime()) {
+                result.changedFiles.add(entry);
+            }
+        }
         if (captured == null) {
             compressor.addFileToArchive(file.backing(), entry);
             // Read live on the promise that nothing rewrites it; say so if that was wrong
@@ -1208,6 +1300,7 @@ public class BackupRoutine {
         public List<String> additionalBackupFiles;
         public List<String> excludedBackupFiles;
         public List<String> liveBackupFiles;
+        public boolean logWrites;
 
         public static Options fromConfig() {
             return Options.builder().backupsDirectory(getDefaultBackupFolder())
@@ -1219,7 +1312,8 @@ public class BackupRoutine {
                     .additionalBackupFiles(Arrays.asList(backups.additional_backup_files))
                     .excludedBackupFiles(Arrays.asList(backups.excluded_backup_files))
                     .liveBackupFiles(Arrays.asList(backups.live_backup_files)).overwrite(false)
-                    .silent(backups.silent_backup).createdAt(Instant.now()).build();
+                    .silent(backups.silent_backup).logWrites(debugging.log_backup_writes).createdAt(Instant.now())
+                    .build();
         }
 
         public File getWorldBackupDirectory() {
