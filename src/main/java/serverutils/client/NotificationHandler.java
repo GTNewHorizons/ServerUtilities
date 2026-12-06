@@ -35,6 +35,7 @@ import cpw.mods.fml.relauncher.Side;
 import serverutils.ServerUtilities;
 import serverutils.ServerUtilitiesNotifications;
 import serverutils.lib.EnumMessageLocation;
+import serverutils.lib.OtherMods;
 import serverutils.lib.client.GlStateManager;
 import serverutils.lib.config.ConfigGroup;
 import serverutils.lib.config.ConfigString;
@@ -272,32 +273,40 @@ public class NotificationHandler {
             if (alpha <= 2) {
                 return;
             }
-
-            GlStateManager.pushMatrix();
-            GlStateManager.disableDepth();
-            GlStateManager.depthMask(false);
-            GlStateManager.disableLighting();
-            GlStateManager.enableBlend();
-            GlStateManager.color(1F, 1F, 1F, 1F);
-
-            int width = screen.getScaledWidth() / 2;
-            int height = screen.getScaledHeight() - 67;
-            int offy = (text.size() * 11) / 2;
-
-            for (int i = 0; i < text.size(); i++) {
-                String string = text.get(i);
-                font.drawStringWithShadow(
-                        string,
-                        width - font.getStringWidth(string) / 2,
-                        height - offy + i * 11,
-                        0xFFFFFF | (alpha << 24));
+            if (OtherMods.isDashboardLoaded() && !DashboardHud.beginNotification(screen)) {
+                return;
             }
 
-            GlStateManager.depthMask(true);
-            GlStateManager.color(1F, 1F, 1F, 1F);
-            GlStateManager.enableLighting();
-            GlStateManager.popMatrix();
-            GlStateManager.enableDepth();
+            GlStateManager.pushMatrix();
+            try {
+                GlStateManager.disableDepth();
+                GlStateManager.depthMask(false);
+                GlStateManager.disableLighting();
+                GlStateManager.enableBlend();
+                GlStateManager.color(1F, 1F, 1F, 1F);
+
+                int width = screen.getScaledWidth() / 2;
+                int height = screen.getScaledHeight() - 67;
+                int offy = (text.size() * 11) / 2;
+
+                for (int i = 0; i < text.size(); i++) {
+                    String string = text.get(i);
+                    font.drawStringWithShadow(
+                            string,
+                            width - font.getStringWidth(string) / 2,
+                            height - offy + i * 11,
+                            0xFFFFFF | (alpha << 24));
+                }
+            } finally {
+                GlStateManager.depthMask(true);
+                GlStateManager.color(1F, 1F, 1F, 1F);
+                GlStateManager.enableLighting();
+                GlStateManager.popMatrix();
+                GlStateManager.enableDepth();
+                if (OtherMods.isDashboardLoaded()) {
+                    DashboardHud.endNotification();
+                }
+            }
         }
 
         private boolean tick() {
