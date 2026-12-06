@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -45,6 +46,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.function.IntFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.zip.CRC32;
@@ -97,6 +99,8 @@ public class BackupRoutine {
     private static Object worldSavingOwner;
     /** Set once the suspending save is done, until saving resumes. Nothing may save world data in between. */
     private static volatile boolean savingFrozen;
+    /** Dimensions whose unload waits for saving to resume, since unloading saves the world first. */
+    private static final Set<Integer> deferredUnloads = new LinkedHashSet<>();
 
     private final Map<String, Duration> timings = new LinkedHashMap<>();
     private final Map<String, String> timingDetails = new HashMap<>();
@@ -240,6 +244,40 @@ public class BackupRoutine {
                 worldSavingOwner = null;
                 savingFrozen = false;
             }
+        }
+    }
+
+    /**
+     * Called on the server thread before Forge unloads the dimensions in {@code queue}. While saving is suspended this
+     * takes them out of the queue; once it resumes it puts back those still loaded and without players.
+     */
+    public static void deferUnloads(List<Integer> queue) {
+        deferUnloads(queue, DimensionManager::getWorld);
+    }
+
+    static void deferUnloads(List<Integer> queue, IntFunction<WorldServer> worlds) {
+        synchronized (WORLD_SAVING_LOCK) {
+            if (!worldSaveStates.isEmpty()) {
+                for (int id : queue) {
+                    if (deferredUnloads.add(id)) LOGGER.info("Dimension {} will unload after the backup", id);
+                }
+                queue.clear();
+                return;
+            }
+            if (deferredUnloads.isEmpty()) return;
+            for (int id : deferredUnloads) {
+                WorldServer world = worlds.apply(id);
+                // Forge doesn't check for players when unloading, and anyone who came back meanwhile keeps it loaded
+                if (world != null && world.playerEntities.isEmpty() && !queue.contains(id)) queue.add(id);
+            }
+            deferredUnloads.clear();
+        }
+    }
+
+    /** Forgets unloads held for a server that has stopped. */
+    public static void clearDeferredUnloads() {
+        synchronized (WORLD_SAVING_LOCK) {
+            deferredUnloads.clear();
         }
     }
 

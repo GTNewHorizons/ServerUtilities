@@ -127,6 +127,7 @@ public class ServerUtilitiesCommon {
 
     public void onServerAboutToStart(FMLServerAboutToStartEvent event) {
         ServerUtilitiesServerEventHandler.clearServerTasks();
+        BackupRoutine.clearDeferredUnloads();
         // Request for any in-progress backups to stop, but only perform deletion IF we confirmed everything was stopped
         // successfully including previous runs from other worlds
         if (BackupCoordinator.stop()) {

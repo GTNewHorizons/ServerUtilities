@@ -13,7 +13,9 @@ import static org.mockito.Mockito.verify;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -23,6 +25,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.world.MinecraftException;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldProvider;
@@ -51,6 +54,7 @@ public class BackupRoutineWorldSavingTest {
     @After
     public void afterEach() {
         BackupRoutine.resumeWorldSaving();
+        BackupRoutine.clearDeferredUnloads();
     }
 
     private void suspend(Object owner) throws MinecraftException {
@@ -302,5 +306,75 @@ public class BackupRoutineWorldSavingTest {
 
         assertFalse(world.levelSaving);
         assertFalse(BackupRoutine.isWorldSavingSuspended());
+    }
+
+    private static WorldServer worldWithPlayers(int players) throws ReflectiveOperationException {
+        WorldServer mock = mockWorld(false);
+        mock.playerEntities = new ArrayList<>();
+        for (int i = 0; i < players; i++) mock.playerEntities.add(mock(EntityPlayer.class));
+        return mock;
+    }
+
+    @Test
+    public void deferUnloads_WhileSuspended_HoldsUnloadsUntilResume() throws Exception {
+        Map<Integer, WorldServer> worlds = new HashMap<>();
+        worlds.put(1, worldWithPlayers(0));
+        worlds.put(7, worldWithPlayers(0));
+        List<Integer> queue = new ArrayList<>(Arrays.asList(1, 7));
+
+        suspend(owner);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        assertTrue(queue.isEmpty());
+        queue.add(1);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        assertTrue(queue.isEmpty());
+
+        BackupRoutine.resumeWorldSaving(owner);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        assertEquals(Arrays.asList(1, 7), queue);
+
+        queue.clear();
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        assertTrue("Each held unload is queued once", queue.isEmpty());
+    }
+
+    @Test
+    public void deferUnloads_AfterResume_SkipsWorldsUnloadedOrWithPlayers() throws Exception {
+        Map<Integer, WorldServer> worlds = new HashMap<>();
+        worlds.put(1, worldWithPlayers(1));
+        worlds.put(3, worldWithPlayers(0));
+        worlds.put(4, worldWithPlayers(0));
+        List<Integer> queue = new ArrayList<>(Arrays.asList(1, 2, 3, 4));
+
+        suspend(owner);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        BackupRoutine.resumeWorldSaving(owner);
+        queue.add(4);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+
+        assertEquals(Arrays.asList(4, 3), queue);
+    }
+
+    @Test
+    public void deferUnloads_WhenNotSuspended_LeavesTheQueue() throws Exception {
+        List<Integer> queue = new ArrayList<>(Arrays.asList(5));
+
+        BackupRoutine.deferUnloads(queue, id -> { throw new AssertionError("Nothing held to look up"); });
+
+        assertEquals(Arrays.asList(5), queue);
+    }
+
+    @Test
+    public void clearDeferredUnloads_ForgetsHeldUnloads() throws Exception {
+        WorldServer empty = worldWithPlayers(0);
+        List<Integer> queue = new ArrayList<>(Arrays.asList(5));
+        suspend(owner);
+        BackupRoutine.deferUnloads(queue, id -> empty);
+        BackupRoutine.resumeWorldSaving(owner);
+
+        BackupRoutine.clearDeferredUnloads();
+        BackupRoutine.deferUnloads(queue, id -> empty);
+
+        assertTrue(queue.isEmpty());
     }
 }

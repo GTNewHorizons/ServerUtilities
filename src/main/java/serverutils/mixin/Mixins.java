@@ -17,6 +17,9 @@ public enum Mixins implements IMixins {
     BACKUP_SAVE_FREEZE(new MixinBuilder("Keeps mods from saving world data directly while a backup has saving suspended")
             .setPhase(Phase.EARLY)
             .addCommonMixins("minecraft.MixinMapStorage_BackupFreeze")),
+    BACKUP_DEFER_UNLOAD(new MixinBuilder("Holds dimension unloads until a running backup ends, since unloading then skips the save")
+            .setPhase(Phase.EARLY)
+            .addCommonMixins("forge.MixinDimensionManager_BackupDeferUnload")),
     BACKUP_PLAYER_FILES(new MixinBuilder("Copies a player's files for a running backup before they are saved")
             .setPhase(Phase.EARLY).addCommonMixins(
                     "minecraft.MixinSaveHandler_BackupPlayerFiles",
