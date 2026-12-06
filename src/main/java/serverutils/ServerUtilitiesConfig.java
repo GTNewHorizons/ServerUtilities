@@ -372,6 +372,15 @@ public class ServerUtilitiesConfig {
         @Config.DefaultStringList({})
         public String[] excluded_backup_files;
 
+        @Config.Comment("""
+                World files the backup reads while it writes the archive, instead of copying them up front while world saving is paused. \
+                Meant for files that mods write all the time, such as SQLite databases, which no file copy captures consistently, and for files too large to copy up front. \
+                Their copies in a backup may be inconsistent; the log lists the ones that changed during the backup. Excluding them (excluded_backup_files) is safer for data that can be regenerated. \
+                Paths are relative to the world folder. Use / as directory separator and * as wildcard; end a folder with "/**" to match everything in it. \
+                Example: "opencomputers/**" reads OpenComputers drives live, which saves seconds of server pause on large servers.""")
+        @Config.DefaultStringList({ "tempora/**", "**/DistantHorizons.sqlite*" })
+        public String[] live_backup_files;
+
         @Config.Comment("Run backup in a separated thread (recommended)")
         @Config.DefaultBoolean(true)
         public boolean use_separate_thread;

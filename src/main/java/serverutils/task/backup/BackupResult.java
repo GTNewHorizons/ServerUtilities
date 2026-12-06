@@ -47,8 +47,8 @@ public class BackupResult {
 
         /** Entries read live that something wrote during the backup, so their copies may be inconsistent. */
         public final List<String> changedFiles = new ArrayList<>();
-        /** Whether Tempora wrote its databases during the backup. */
-        public boolean temporaChanged;
+        /** Entries from live_backup_files that something wrote during the backup. */
+        public final List<String> liveFilesChanged = new ArrayList<>();
 
         public Throwable error;
 

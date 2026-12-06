@@ -21,8 +21,6 @@ final class SaveGatedFiles {
      * <li>GTNHLib teams, EnderStorage, Backpacks and AE2 meteor spawn data are written on world save or shutdown. A
      * backup cancelled at shutdown never publishes its archive.</li>
      * <li>BuildCraft rewrites its zone maps from its own thread at any time, but they are a cache it rebuilds.</li>
-     * <li>Tempora writes its SQLite databases all the time. A file copy can't capture them consistently, snapshot or
-     * not, so they are read live and the backup says so.</li>
      * </ul>
      */
     private static final Set<String> ROOT_FOLDERS = new HashSet<>(
@@ -32,8 +30,7 @@ final class SaveGatedFiles {
                     "EnderStorage",
                     "backpacks",
                     "AE2/spawndata",
-                    "buildcraft/zonemap",
-                    "tempora"));
+                    "buildcraft/zonemap"));
 
     /** Vanilla and Forge write these on world save only. ForgeMultipart discards what it reads back from its file. */
     private static final Set<String> DIMENSION_FILES = new HashSet<>(
@@ -94,14 +91,9 @@ final class SaveGatedFiles {
     /** Whether a world file read live may change during the backup without that being a problem worth reporting. */
     static boolean mayChange(WorldFile file, Path world) {
         String[] relative = relativePath(file, world);
-        if (relative == null || relative.length < 2) return false;
-        return relative[0].equals("tempora")
-                || (relative.length > 2 && relative[0].equals("buildcraft") && relative[1].equals("zonemap"));
-    }
-
-    static boolean isTempora(WorldFile file, Path world) {
-        String[] relative = relativePath(file, world);
-        return relative != null && relative.length > 1 && relative[0].equals("tempora");
+        return relative != null && relative.length > 2
+                && relative[0].equals("buildcraft")
+                && relative[1].equals("zonemap");
     }
 
     /** The file's path below the world folder, or null if it is somewhere else. */

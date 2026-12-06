@@ -1030,7 +1030,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
                 "betterquesting/backup/3.8.75-GTNH/QuestDatabase_backup_3.8.75-GTNH.json", "gtnhteams/team.json",
                 "EnderStorage/data1.dat", "backpacks/backpacks/backpack.dat", "gregtech/Pollution.0.0.dat",
                 "DIM7/gregtech/UO.0.0.dat", "DIM7/DIM7/gregtech/Pollution.0.0.dat", "buildcraft/zonemap/world/r0,0.nbt",
-                "buildcraft/zonemap/r0,0.nbt", "tempora/databases/blocks.db" };
+                "buildcraft/zonemap/r0,0.nbt", "tempora/databases/blocks.db", "data/DistantHorizons.sqlite",
+                "DIM7/data/DistantHorizons.sqlite-shm" };
         // Includes near misses of the save-gated patterns, which must still be snapshotted
         String[] live = { "AE2/compass/0_0_0.dat", "AE2/settings.cfg", "QuestLoot.json",
                 "AE2/spawndata-extra/0_0_0.dat", "data/notes.txt", "data/nested/villages.dat", "data/idcounts.dat",
@@ -1118,8 +1119,11 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         String[] reported = { "level.dat", "data/villages.dat", "betterquesting/QuestDatabase.json" };
         String[] quiet = { "buildcraft/zonemap/world/r0,0.nbt", "playerdata/player.dat", "DIM7/region/r.0.0.mca" };
         String tempora = "tempora/databases/blocks.db";
+        String[] live = { "DIM7/data/DistantHorizons.sqlite-wal", "opencomputers/drive/init.lua" };
+        options.liveBackupFiles = Arrays.asList("tempora/**", "**/DistantHorizons.sqlite*", "opencomputers/**");
         for (String name : reported) writeNamed(name);
         for (String name : quiet) writeNamed(name);
+        for (String name : live) writeNamed(name);
         writeNamed(tempora);
 
         for (boolean excludeTempora : new boolean[] { false, true }) {
@@ -1132,19 +1136,17 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
                 Thread.sleep(10);
                 for (String name : reported) Files.write(new File(world, name).toPath(), new byte[] { 99 });
                 for (String name : quiet) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+                for (String name : live) Files.write(new File(world, name).toPath(), new byte[] { 99 });
                 Files.write(new File(world, tempora).toPath(), new byte[] { 99 });
                 return call.callRealMethod();
             }).when(spy).createOutputStream(any());
 
             BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
             assertNull(result.error);
-            List<String> expected = new ArrayList<>();
-            for (String name : reported) expected.add(FileUtils.getRelativePath(new File(world, name)));
-            Collections.sort(expected);
-            List<String> actual = new ArrayList<>(result.changedFiles);
-            Collections.sort(actual);
-            assertEquals(expected, actual);
-            assertEquals(!excludeTempora, result.temporaChanged);
+            assertEquals(entries(reported), sorted(result.changedFiles));
+            List<String> expectedLive = new ArrayList<>(Arrays.asList(live));
+            if (!excludeTempora) expectedLive.add(tempora);
+            assertEquals(entries(expectedLive.toArray(new String[0])), sorted(result.liveFilesChanged));
         }
 
         // Nothing written during the backup
@@ -1152,7 +1154,19 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
         assertNull(result.error);
         assertEquals(Collections.emptyList(), result.changedFiles);
-        assertFalse(result.temporaChanged);
+        assertEquals(Collections.emptyList(), result.liveFilesChanged);
+    }
+
+    private List<String> entries(String[] names) {
+        List<String> entries = new ArrayList<>();
+        for (String name : names) entries.add(FileUtils.getRelativePath(new File(world, name)));
+        return sorted(entries);
+    }
+
+    private static List<String> sorted(List<String> list) {
+        List<String> sorted = new ArrayList<>(list);
+        Collections.sort(sorted);
+        return sorted;
     }
 
     @Test

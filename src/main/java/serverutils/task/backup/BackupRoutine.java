@@ -102,6 +102,7 @@ public class BackupRoutine {
     private FileChannel spoolChannel;
     /** Copies player files on demand while the archive is written. */
     private PlayerFileGuard playerFiles;
+    private LiveFiles live = LiveFiles.NONE;
     /** ranks.txt and players.txt: outside the world, but snapshotted with it. */
     private final Set<File> serverFiles = new HashSet<>();
     /** When world saving was suspended and every pending write had landed. A world file read live is older. */
@@ -396,6 +397,7 @@ public class BackupRoutine {
             recordTiming("setup");
 
             if (options.snapshotMetaFiles && options.useSeparateThread) {
+                live = new LiveFiles(options.liveBackupFiles);
                 candidates = listWorld(true);
                 recordTiming(
                         "file scan",
@@ -485,6 +487,7 @@ public class BackupRoutine {
         int chunkCount = 0;
 
         List<String> changed = result.changedFiles;
+        List<String> liveChanged = result.liveFilesChanged;
         InputStream spoolInput = null;
         if (spool != null) {
             spoolChannel = FileChannel.open(spool.toPath(), StandardOpenOption.READ);
@@ -535,7 +538,7 @@ public class BackupRoutine {
                 compressor.addFileToArchive(file.backing(), entry);
                 // Read live on the promise that nothing rewrites it; say so if that was wrong
                 if (spool != null && changedWhileFrozen(file)) {
-                    if (SaveGatedFiles.isTempora(file, world)) result.temporaChanged = true;
+                    if (live.contains(file, world)) liveChanged.add(entry);
                     else if (!SaveGatedFiles.mayChange(file, world)) changed.add(entry);
                 }
             } else {
@@ -549,16 +552,16 @@ public class BackupRoutine {
             LOGGER.info("Backed up {} regions containing {} claimed chunks", regionCount, chunkCount);
         }
         if (!changed.isEmpty()) {
-            String named = String.join(", ", changed.subList(0, Math.min(changed.size(), CHANGED_FILES_NAMED)));
-            if (changed.size() > CHANGED_FILES_NAMED) named += ", ...";
             LOGGER.warn(
                     "{} files changed during the backup, so their copies in it may be inconsistent: {}",
                     changed.size(),
-                    named);
+                    nameSome(changed));
         }
-        if (result.temporaChanged) {
+        if (!liveChanged.isEmpty()) {
             LOGGER.warn(
-                    "Tempora wrote its databases during the backup, so their copies in it may be inconsistent. Use excluded_backup_files to leave them out.");
+                    "{} files from live_backup_files changed during the backup, so their copies in it may be inconsistent. Use excluded_backup_files to leave them out: {}",
+                    liveChanged.size(),
+                    nameSome(liveChanged));
         }
 
         try {
@@ -643,6 +646,7 @@ public class BackupRoutine {
         spool = null;
         spoolChannel = null;
         playerFiles = null;
+        live = LiveFiles.NONE;
         serverFiles.clear();
         dimToRegionToChunkPos.clear();
         timings.clear();
@@ -718,7 +722,8 @@ public class BackupRoutine {
                 options.world,
                 options.backupsDirectory,
                 !options.incremental,
-                defer ? SaveGatedFiles::isDeferredDirectory : null);
+                defer ? (dimension, local) -> SaveGatedFiles.isDeferredDirectory(dimension, local)
+                        || live.containsFolder(dimension, local) : null);
 
         for (String name : new String[] { "ranks.txt", "players.txt" }) {
             File file = new File(ServerUtilities.SERVER_FOLDER, name);
@@ -759,7 +764,8 @@ public class BackupRoutine {
         Predicate<WorldFile> needsSnapshot = snapshotSelector(
                 options.world.toPath().toAbsolutePath().normalize(),
                 candidates,
-                serverFiles);
+                serverFiles,
+                live);
 
         File spoolFile = new File(FileUtils.ensureExists(new File(tempFolder, "snapshot")), "world-data.bin");
         byte[] buffer = new byte[64 * 1024];
@@ -776,17 +782,19 @@ public class BackupRoutine {
     }
 
     /**
-     * Which listed files the snapshot copies: misc world files that aren't save-gated, and the server files. Player
-     * files are left to {@link PlayerFileGuard}.
+     * Which listed files the snapshot copies: misc world files that aren't save-gated or live, and the server files.
+     * Player files are left to {@link PlayerFileGuard}.
      */
-    static Predicate<WorldFile> snapshotSelector(Path world, BackupCandidates candidates, Set<File> serverFiles)
-            throws IOException {
+    static Predicate<WorldFile> snapshotSelector(Path world, BackupCandidates candidates, Set<File> serverFiles,
+            LiveFiles live) throws IOException {
         Path realWorld = world.toRealPath();
         Map<Path, Boolean> worldDirectories = new HashMap<>();
         return f -> {
             if (f.kind() != WorldFile.Kind.MISC) return false;
             if (f.dimension == null) return serverFiles.contains(f.backing());
-            if (FileUtils.isRegionFile(f.backing()) || PlayerFileGuard.isPlayerFile(f)) return false;
+            if (FileUtils.isRegionFile(f.backing()) || PlayerFileGuard.isPlayerFile(f) || live.contains(f, world)) {
+                return false;
+            }
             if (!SaveGatedFiles.isSaveGated(f, world) || candidates.isLink(f)) return true;
             // Candidates follow links, so confirm this really is the world's own file and not a link elsewhere
             return !worldDirectories
@@ -848,6 +856,11 @@ public class BackupRoutine {
             this.entry = entry;
             this.offset = offset;
         }
+    }
+
+    private static String nameSome(List<String> entries) {
+        String named = String.join(", ", entries.subList(0, Math.min(entries.size(), CHANGED_FILES_NAMED)));
+        return entries.size() > CHANGED_FILES_NAMED ? named + ", ..." : named;
     }
 
     /**
@@ -1019,6 +1032,7 @@ public class BackupRoutine {
         public Instant createdAt;
         public List<String> additionalBackupFiles;
         public List<String> excludedBackupFiles;
+        public List<String> liveBackupFiles;
 
         public static Options fromConfig() {
             return Options.builder().backupsDirectory(getDefaultBackupFolder())
@@ -1028,7 +1042,8 @@ public class BackupRoutine {
                     .snapshotMetaFiles(!backups.prefer_speed_over_backup_consistency)
                     .useSeparateThread(backups.use_separate_thread)
                     .additionalBackupFiles(Arrays.asList(backups.additional_backup_files))
-                    .excludedBackupFiles(Arrays.asList(backups.excluded_backup_files)).overwrite(false)
+                    .excludedBackupFiles(Arrays.asList(backups.excluded_backup_files))
+                    .liveBackupFiles(Arrays.asList(backups.live_backup_files)).overwrite(false)
                     .silent(backups.silent_backup).createdAt(Instant.now()).build();
         }
 
