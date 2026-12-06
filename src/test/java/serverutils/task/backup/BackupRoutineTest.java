@@ -1031,14 +1031,14 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
                 "EnderStorage/data1.dat", "backpacks/backpacks/backpack.dat", "gregtech/Pollution.0.0.dat",
                 "DIM7/gregtech/UO.0.0.dat", "DIM7/DIM7/gregtech/Pollution.0.0.dat", "buildcraft/zonemap/world/r0,0.nbt",
                 "buildcraft/zonemap/r0,0.nbt", "tempora/databases/blocks.db", "data/DistantHorizons.sqlite",
-                "DIM7/data/DistantHorizons.sqlite-shm" };
+                "DIM7/data/DistantHorizons.sqlite-shm", "opencomputers/drive/file.lua", "opencomputers/state/m.dat" };
         // Includes near misses of the save-gated patterns, which must still be snapshotted
         String[] live = { "AE2/compass/0_0_0.dat", "AE2/settings.cfg", "QuestLoot.json",
                 "AE2/spawndata-extra/0_0_0.dat", "data/notes.txt", "data/nested/villages.dat", "data/idcounts.dat",
                 "data/TG-SaveData.dat", "DIM7/data/idcounts.dat", "RedstoneEther/fprop.dat", "AE2/forcedchunks.dat",
                 "AE2/level.dat", "DIM7/extra/multipart.dat", "DIM7/DIM7/forcedchunks.dat", "DIM7/pocketplane.dat",
                 "cofh/other.cfg", "DIM7/cofh/EnderFrequencies.cfg", "DIM7/betterquesting/QuestDatabase.json",
-                "DIM7/tempora/blocks.db", "extra/gregtech/Pollution.0.0.dat", "opencomputers/drive/file.lua",
+                "DIM7/tempora/blocks.db", "extra/gregtech/Pollution.0.0.dat", "DIM7/opencomputers/drive/file.lua",
                 "DIM7/playerdata/player.dat", "playerdata/nested/player.dat" };
 
         int previousLevel = ServerUtilitiesConfig.backups.compression_level;
@@ -1120,7 +1120,6 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         String[] quiet = { "buildcraft/zonemap/world/r0,0.nbt", "playerdata/player.dat", "DIM7/region/r.0.0.mca" };
         String tempora = "tempora/databases/blocks.db";
         String[] live = { "DIM7/data/DistantHorizons.sqlite-wal", "opencomputers/drive/init.lua" };
-        options.liveBackupFiles = Arrays.asList("tempora/**", "**/DistantHorizons.sqlite*", "opencomputers/**");
         for (String name : reported) writeNamed(name);
         for (String name : quiet) writeNamed(name);
         for (String name : live) writeNamed(name);
