@@ -21,6 +21,10 @@ public enum Mixins implements IMixins {
             .setPhase(Phase.EARLY).addCommonMixins(
                     "minecraft.MixinSaveHandler_BackupPlayerFiles",
                     "minecraft.MixinServerConfigurationManager_BackupPlayerFiles")),
+    BACKUP_NEI_PLAYER_FILES(new MixinBuilder("Copies a player's NEI file for a running backup before NEI saves it")
+            .setPhase(Phase.LATE)
+            .addRequiredMod(TargetedMod.NEI)
+            .addCommonMixins("nei.MixinPlayerSave_BackupPlayerFiles")),
     COMMAND_PERMISSIONS(new MixinBuilder()
             .setPhase(Phase.EARLY)
             .setApplyIf(() -> ranks.enabled && ranks.command_permissions)

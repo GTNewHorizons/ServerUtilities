@@ -35,7 +35,9 @@ import serverutils.lib.util.FileUtils;
  * every save hooks in here first, and the player's files are copied into the spool before they are written. The worker
  * copies the rest when it gets to them. Either way each copy is from before any write during the backup.
  * <p>
- * Files are found by the player's UUID and name, since mods name their files after either.
+ * Files are found by the player's UUID and name, since mods name their files after either. Besides playerdata and
+ * stats, this covers the per-player files NEI and Logistics Pipes keep in the world folder: thousands of small files on
+ * big servers.
  */
 @EventBusSubscriber
 public final class PlayerFileGuard {
@@ -65,25 +67,45 @@ public final class PlayerFileGuard {
         output = new BufferedOutputStream(Channels.newOutputStream(channel), buffer.length);
     }
 
-    /** Whether the file belongs to a player: directly in the world's playerdata or stats folder. */
+    /**
+     * Whether the file belongs to a player: directly in the world's playerdata or stats folder, or a player's NEI or
+     * Logistics Pipes file.
+     */
     static boolean isPlayerFile(WorldFile file) {
         if (!BackupCandidates.OVERWORLD.equals(file.dimension)) return false;
         String path = file.relativePath();
-        int slash = path.indexOf('/');
-        if (slash < 0 || path.indexOf('/', slash + 1) >= 0) return false;
-        String folder = path.substring(0, slash);
-        return folder.equals("playerdata") || folder.equals("stats");
+        int slash = path.lastIndexOf('/');
+        if (slash < 0) return false;
+        String name = path.substring(slash + 1);
+        switch (path.substring(0, slash)) {
+            case "playerdata":
+            case "stats":
+                return true;
+            case "NEI/players":
+                return name.endsWith(".dat");
+            case "logisticspipes":
+            case "logisticspipes/names":
+                return name.endsWith(".info");
+            default:
+                return false;
+        }
     }
 
-    /** Called before anything writes a player's files. */
-    public static void onPlayerSave(UUID id, String name) {
+    /** Called before anything writes a player's files. {@code id} may be null when only the name is known. */
+    public static void onPlayerSave(@Nullable UUID id, String name) {
         PlayerFileGuard guard = active;
         if (guard != null) guard.stagePlayer(id, name);
     }
 
-    // Some mods write player files on logout, before the logout save (CosmeticArmorReworked)
+    // Mods write player files on logout before the logout save (CosmeticArmorReworked, NEI, Logistics Pipes)
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        onPlayerSave(event.player.getUniqueID(), event.player.getCommandSenderName());
+    }
+
+    // Logistics Pipes deletes a player's old name-keyed file on login
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         onPlayerSave(event.player.getUniqueID(), event.player.getCommandSenderName());
     }
 
@@ -95,8 +117,9 @@ public final class PlayerFileGuard {
         return slots.size();
     }
 
-    void stagePlayer(UUID id, String name) {
-        for (String key : new String[] { id.toString(), name }) {
+    void stagePlayer(@Nullable UUID id, String name) {
+        for (String key : new String[] { id == null ? null : id.toString(), name }) {
+            if (key == null) continue;
             for (WorldFile file : byKey.getOrDefault(key(key), Collections.emptyList())) {
                 stage(file, slots.get(file));
             }

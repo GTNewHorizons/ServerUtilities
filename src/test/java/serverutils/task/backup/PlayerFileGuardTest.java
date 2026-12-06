@@ -47,7 +47,7 @@ public class PlayerFileGuardTest {
     }
 
     @Test
-    public void isPlayerFile_OnlyDirectlyInTheWorldsPlayerdataOrStats() {
+    public void isPlayerFile_PlayerdataStatsAndModPlayerFilesInTheWorld() {
         assertTrue(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "playerdata/" + id + ".dat")));
         assertTrue(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "playerdata/Steve.baub")));
         assertTrue(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "stats/" + id + ".json")));
@@ -56,6 +56,16 @@ public class PlayerFileGuardTest {
         assertFalse(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "data/playerdata")));
         assertFalse(PlayerFileGuard.isPlayerFile(file("DIM7", "playerdata/" + id + ".dat")));
         assertFalse(PlayerFileGuard.isPlayerFile(file(null, "playerdata/" + id + ".dat")));
+
+        assertTrue(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "NEI/players/Steve.dat")));
+        assertTrue(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "logisticspipes/" + id + ".info")));
+        assertTrue(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "logisticspipes/names/Steve.info")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "NEI/world.dat")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "NEI/players/Steve.cfg")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "NEI/players/old/Steve.dat")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "logisticspipes/routers.dat")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "logisticspipes/other/a.info")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file("DIM7", "NEI/players/Steve.dat")));
     }
 
     @Test
@@ -77,6 +87,22 @@ public class PlayerFileGuardTest {
         assertSpooled(stats, original(stats));
         assertEquals("staged files aren't copied again", staged, spool.length());
         assertSpooled(other, new byte[] { 99 });
+    }
+
+    @Test
+    public void onPlayerSave_WithOnlyAName_CopiesTheFilesNamedAfterThePlayer() throws IOException {
+        WorldFile nei = write("NEI/players/Steve.dat");
+        WorldFile dat = write("playerdata/" + id + ".dat");
+        start();
+
+        PlayerFileGuard.onPlayerSave(null, "Steve");
+        long staged = spool.length();
+        Files.write(nei.backing().toPath(), new byte[] { 99 });
+        Files.write(dat.backing().toPath(), new byte[] { 99 });
+
+        assertSpooled(nei, original(nei));
+        assertEquals(staged, spool.length());
+        assertSpooled(dat, new byte[] { 99 });
     }
 
     @Test

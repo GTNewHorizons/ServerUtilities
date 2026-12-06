@@ -1087,7 +1087,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         options.world = world;
         UUID id = UUID.randomUUID();
         String[] saved = { "playerdata/" + id + ".dat", "playerdata/Steve.baub", "playerdata/steve.thaum",
-                "stats/" + id + ".json" };
+                "stats/" + id + ".json", "NEI/players/Steve.dat", "logisticspipes/" + id + ".info",
+                "logisticspipes/names/Steve.info" };
         String unhooked = "playerdata/" + UUID.randomUUID() + ".dat";
         for (String name : saved) writeNamed(name);
         writeNamed(unhooked);
