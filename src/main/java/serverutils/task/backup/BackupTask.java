@@ -52,6 +52,9 @@ public class BackupTask extends Task {
             return;
         }
 
+        // The backup already waiting covers this run. Replacing it would push back its fallback start every time.
+        if (waiting != null) return;
+
         BackupRoutine routine = new BackupRoutine(universe, BackupRoutine.Options.fromConfig());
         int interval = autosaveInterval.getAsInt();
         if (interval > 0 && interval <= MAX_AUTOSAVE_WAIT) {

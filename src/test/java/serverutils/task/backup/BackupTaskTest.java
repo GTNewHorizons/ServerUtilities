@@ -223,6 +223,18 @@ public class BackupTaskTest extends BackupFixtures.Tests {
     }
 
     @Test
+    public void tick_WhenTheTimerFiresAgainWhileWaiting_KeepsTheFirstDeadline() {
+        when(server.getTickCounter()).thenReturn(100);
+        task.execute(universe);
+        when(server.getTickCounter()).thenReturn(600);
+        task.execute(universe);
+
+        when(server.getTickCounter()).thenReturn(1001);
+        BackupTask.tick(server);
+        coordinator.verify(() -> BackupCoordinator.startBackup(any()), times(1));
+    }
+
+    @Test
     public void execute_WhenTheAutosaveIntervalIsLong_StartsNow() {
         BackupTask.autosaveInterval = () -> 72_000;
 
