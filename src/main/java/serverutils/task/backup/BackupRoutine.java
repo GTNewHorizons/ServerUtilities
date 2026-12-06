@@ -40,7 +40,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -65,6 +64,7 @@ import net.minecraft.world.WorldServer;
 import net.minecraft.world.storage.ISaveHandler;
 import net.minecraft.world.storage.ThreadedFileIOBase;
 import net.minecraftforge.common.DimensionManager;
+import net.minecraftforge.common.ForgeChunkManager;
 
 import org.apache.commons.io.output.CountingOutputStream;
 import org.apache.logging.log4j.Level;
@@ -106,8 +106,11 @@ public class BackupRoutine {
     private static Object worldSavingOwner;
     /** Set once the suspending save is done, until saving resumes. Nothing may save world data in between. */
     private static volatile boolean savingFrozen;
-    /** Dimensions whose unload waits for saving to resume, since unloading saves the world first. */
-    private static final Set<Integer> deferredUnloads = new LinkedHashSet<>();
+    /**
+     * Dimensions whose unload waits for saving to resume, since unloading saves the world first. True when Forge queued
+     * the unload for nothing keeping the dimension loaded, rather than a mod asking for it.
+     */
+    private static final Map<Integer, Boolean> deferredUnloads = new LinkedHashMap<>();
     /** Whether the running backup logs where the writes it holds back come from. */
     private static volatile boolean logWrites;
     /** The stacks of the held saves already logged during this backup. */
@@ -135,8 +138,13 @@ public class BackupRoutine {
     private final Set<WorldFile> deletedBeforeArchive = Collections.newSetFromMap(new IdentityHashMap<>());
     /** ranks.txt and players.txt: outside the world, but snapshotted with it. */
     private final Set<File> serverFiles = new HashSet<>();
-    /** When world saving was suspended and every pending write had landed. A world file read live is older. */
+    /**
+     * When world saving was suspended and every pending write had landed, by the clock of the world's storage, which
+     * stamps file times. A world file read live is older.
+     */
     private long frozenAt;
+    /** The storage's clock minus this machine's, as on a network share whose clock is off. */
+    private long storageClockOffset;
     /** Set when the autosave has just saved the players and every world it could, so this doesn't save them again. */
     private boolean afterAutosave;
     /** The worlds whose queued chunk writes the worker waits for. */
@@ -293,29 +301,45 @@ public class BackupRoutine {
 
     /**
      * Called on the server thread before Forge unloads the dimensions in {@code queue}. While saving is suspended this
-     * takes them out of the queue; once it resumes it puts back those still loaded and without players.
+     * takes them out of the queue; once it resumes it puts back those still loaded and without players, and with no
+     * chunks loaded again unless a mod asked for the unload.
      */
     public static void deferUnloads(List<Integer> queue) {
-        deferUnloads(queue, DimensionManager::getWorld);
+        deferUnloads(queue, DimensionManager::getWorld, BackupRoutine::isIdle);
     }
 
-    static void deferUnloads(List<Integer> queue, IntFunction<WorldServer> worlds) {
+    static void deferUnloads(List<Integer> queue, IntFunction<WorldServer> worlds, Predicate<WorldServer> idle) {
         synchronized (WORLD_SAVING_LOCK) {
             if (!worldSaveStates.isEmpty()) {
                 for (int id : queue) {
-                    if (deferredUnloads.add(id)) LOGGER.info("Dimension {} will unload after the backup", id);
+                    WorldServer world = worlds.apply(id);
+                    boolean forIdle = world != null && idle.test(world);
+                    if (!deferredUnloads.containsKey(id)) LOGGER.info("Dimension {} will unload after the backup", id);
+                    deferredUnloads.merge(id, forIdle, Boolean::logicalAnd);
                 }
                 queue.clear();
                 return;
             }
             if (deferredUnloads.isEmpty()) return;
-            for (int id : deferredUnloads) {
+            deferredUnloads.forEach((id, forIdle) -> {
                 WorldServer world = worlds.apply(id);
-                // Forge doesn't check for players when unloading, and anyone who came back meanwhile keeps it loaded
-                if (world != null && world.playerEntities.isEmpty() && !queue.contains(id)) queue.add(id);
-            }
+                // Forge checks neither on unloading: anyone who came back keeps it loaded, and so do chunks loaded
+                // since, unless a mod asked for the unload
+                if (world != null && world.playerEntities.isEmpty()
+                        && (!forIdle || idle.test(world))
+                        && !queue.contains(id)) {
+                    queue.add(id);
+                }
+            });
             deferredUnloads.clear();
         }
+    }
+
+    /** What Forge checks before it queues a dimension to unload on its own. */
+    private static boolean isIdle(WorldServer world) {
+        return world.theChunkProviderServer.loadedChunks.isEmpty()
+                && ForgeChunkManager.getPersistentChunksFor(world).isEmpty()
+                && !DimensionManager.shouldLoadSpawn(world.provider.dimensionId);
     }
 
     /** Forgets unloads held for a server that has stopped. */
@@ -551,7 +575,9 @@ public class BackupRoutine {
         flushChunkSaves(savedWorlds);
         recordTiming("chunk flush");
         drainQueuedWrites();
-        frozenAt = System.currentTimeMillis();
+        long now = System.currentTimeMillis();
+        frozenAt = storageTime(now);
+        storageClockOffset = frozenAt - now;
         recordTiming("queued data flush");
 
         if (candidates == null) {
@@ -1087,6 +1113,26 @@ public class BackupRoutine {
         return entries.size() > CHANGED_FILES_NAMED ? named + ", ..." : named;
     }
 
+    /** The time on the clock of the world's storage, read from a file made for it, or {@code now} if that fails. */
+    private long storageTime(long now) {
+        Path probe = null;
+        try {
+            probe = Files.createTempFile(options.world.toPath(), ".serverutilities-clock-", ".tmp");
+            return Files.getLastModifiedTime(probe).toMillis();
+        } catch (IOException e) {
+            LOGGER.debug("Could not read the clock of the world's storage", e);
+            return now;
+        } finally {
+            if (probe != null) {
+                try {
+                    Files.deleteIfExists(probe);
+                } catch (IOException e) {
+                    LOGGER.warn("Could not delete {}", probe, e);
+                }
+            }
+        }
+    }
+
     /**
      * Whether a world file read live was written after world saving was suspended, when nothing should write it. Region
      * files are left out: loading a chunk can create an empty one.
@@ -1103,7 +1149,7 @@ public class BackupRoutine {
             return false;
         }
         // A time in the future says more about the clock than about the file
-        return modified > frozenAt && modified <= System.currentTimeMillis();
+        return modified > frozenAt && modified <= System.currentTimeMillis() + storageClockOffset;
     }
 
     /** The claimed chunks inside this region file, or null if it is not a region file or holds no claims. */

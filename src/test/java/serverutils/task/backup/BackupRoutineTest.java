@@ -1353,6 +1353,9 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         assertNull(result.error);
         assertEquals(Collections.emptyList(), result.changedFiles);
         assertEquals(Collections.emptyList(), result.liveFilesChanged);
+        assertFalse(
+                "The file that reads the storage's clock is removed",
+                Arrays.stream(world.list()).anyMatch(name -> name.startsWith(".serverutilities-clock-")));
     }
 
     @Test
