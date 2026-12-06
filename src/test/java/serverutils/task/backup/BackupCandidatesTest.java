@@ -12,6 +12,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -172,6 +173,48 @@ public class BackupCandidatesTest extends BackupFixtures.Tests {
 
         assertEquals(0, candidates.deferredCount());
         assertEquals(Collections.emptyList(), candidates.scanDeferred());
+    }
+
+    @Test
+    public void scanCreated_AddsAcceptedFilesCreatedInRememberedDirectories() throws IOException {
+        write(world, "data/villages.dat");
+        write(world, "DIM7/data/villages.dat");
+        write(world, "notes/old.txt");
+        BackupCandidates candidates = BackupCandidates
+                .scanWorld(world, backups, true, SaveGatedFiles::isDeferredDirectory, SaveGatedFiles::maySaveInto);
+        Set<File> before = files(candidates);
+
+        List<File> created = Arrays.asList(
+                write(world, "labyrinth.dat"),
+                write(world, "data/created.dat"),
+                write(world, "DIM7/forcedchunks.dat"),
+                write(world, "DIM7/data/created.dat"));
+        // Rejected, in a subfolder, in a folder saves don't write to, or a save's temporary file
+        write(world, "data/notes.txt");
+        write(world, "data/nested/created.dat");
+        write(world, "notes/new.dat");
+        write(world, "data/.created.dat-1.tmp");
+
+        List<WorldFile> added = candidates.scanCreated(f -> f.name().endsWith(".dat"));
+
+        assertEquals(absolute(created), absolute(added.stream().map(WorldFile::backing).collect(Collectors.toList())));
+        WorldFile dimensionFile = added.stream().filter(f -> f.name().equals("forcedchunks.dat")).findFirst().get();
+        assertEquals("DIM7", dimensionFile.dimension);
+        Set<File> expected = new HashSet<>(before);
+        expected.addAll(created);
+        assertEquals(absolute(expected), absolute(files(candidates)));
+        assertEquals("Lists only once", Collections.emptyList(), candidates.scanCreated(f -> true));
+    }
+
+    @Test
+    public void scan_SkipsTheTemporaryFilesOfSaves() throws IOException {
+        File notes = write(world, "notes.tmp");
+        write(world, "data/.villages.dat-1.tmp");
+        write(world, ".su-save-1.tmp");
+
+        assertEquals(
+                absolute(Arrays.asList(new File(world, "level.dat"), notes)),
+                absolute(files(BackupCandidates.scanWorld(world, backups, true))));
     }
 
     @Test

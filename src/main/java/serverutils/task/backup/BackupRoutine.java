@@ -127,6 +127,8 @@ public class BackupRoutine {
     private long frozenAt;
     /** Set when the autosave has just saved the players and every world it could, so this doesn't save them again. */
     private boolean afterAutosave;
+    /** The worlds whose queued chunk writes the worker waits for. */
+    private WorldServer[] savedWorlds = new WorldServer[0];
 
     static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern(DATE_PATTERN, Locale.ROOT);
 
@@ -419,6 +421,7 @@ public class BackupRoutine {
     private boolean preroutine(BackupResult.Save result) {
         boolean prepared = false;
         try {
+            savedWorlds = universe.server.worldServers.clone();
             if (afterAutosave) {
                 // The autosave saved the players, then every world with saving on
                 int saved = suspendWorldSaving(this, universe.server.worldServers, true);
@@ -432,13 +435,9 @@ public class BackupRoutine {
                 recordTiming("world save");
             }
 
-            // reordered because flushing chunks takes time and world saving has already been disabled
             if (!options.silent) {
                 BACKUP.sendAll(StringUtils.color("cmd.backup_start", EnumChatFormatting.LIGHT_PURPLE));
             }
-
-            flushChunkSaves(universe.server.worldServers);
-            recordTiming("chunk flush");
 
             // unique folder per backup to ensure that an abandoned backup cannot cleanup another run's files
             tempFolder = Files.createTempDirectory(FileUtils.ensureExists(BACKUP_TEMP_FOLDER).toPath(), "backup-")
@@ -470,13 +469,12 @@ public class BackupRoutine {
                 }
             }
 
+            recordTiming("setup");
             universe.saveForBackup();
             recordTiming("SU data save");
-            drainQueuedWrites();
-            frozenAt = System.currentTimeMillis();
-            recordTiming("queued data flush");
-            recordTiming("setup");
 
+            // The writes the save queued are left to the worker. The save writes none of the files copied here through
+            // those queues, and the worker looks again for the files they create.
             if (options.snapshotMetaFiles && options.useSeparateThread) {
                 live = new LiveFiles(options.liveBackupFiles);
                 candidates = listWorld(true);
@@ -496,9 +494,6 @@ public class BackupRoutine {
             }
 
             prepared = true;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            result.error = e;
         } catch (Exception e) {
             ServerUtils.notifyChat(
                     universe.server,
@@ -517,11 +512,18 @@ public class BackupRoutine {
         return prepared;
     }
 
-    private void doSave(BackupResult.Save result) throws IOException {
+    private void doSave(BackupResult.Save result) throws Exception {
         cancellation.enable();
         startedAt = System.nanoTime();
         timing = startedAt;
         boolean isIncremental = options.incremental;
+
+        // Region and save-gated files are read live, so first wait for every write the save queued
+        flushChunkSaves(savedWorlds);
+        recordTiming("chunk flush");
+        drainQueuedWrites();
+        frozenAt = System.currentTimeMillis();
+        recordTiming("queued data flush");
 
         if (candidates == null) {
             candidates = listWorld(false);
@@ -530,6 +532,8 @@ public class BackupRoutine {
             for (File gone : candidates.removedDirectories()) {
                 result.deletedFiles.add(FileUtils.getRelativePath(gone) + "/");
             }
+            Path world = options.world.toPath().toAbsolutePath().normalize();
+            found.addAll(candidates.scanCreated(f -> SaveGatedFiles.isSaveGated(f, world)));
             candidates.removeMatching(options.excludedBackupFiles, options.world.getName(), found);
         }
         if (options.onlyClaimed) keepClaimedRegions(candidates);
@@ -724,6 +728,7 @@ public class BackupRoutine {
         live = LiveFiles.NONE;
         deletedBeforeArchive.clear();
         serverFiles.clear();
+        savedWorlds = new WorldServer[0];
         dimToRegionToChunkPos.clear();
         timings.clear();
         timingDetails.clear();
@@ -799,7 +804,8 @@ public class BackupRoutine {
                 options.backupsDirectory,
                 !options.incremental,
                 defer ? (dimension, local) -> SaveGatedFiles.isDeferredDirectory(dimension, local)
-                        || live.containsFolder(dimension, local) : null);
+                        || live.containsFolder(dimension, local) : null,
+                defer ? SaveGatedFiles::maySaveInto : null);
 
         for (String name : new String[] { "ranks.txt", "players.txt" }) {
             File file = new File(ServerUtilities.SERVER_FOLDER, name);
@@ -1090,19 +1096,17 @@ public class BackupRoutine {
         return false;
     }
 
+    /**
+     * Waits for the chunk writes queued before saving was suspended. Runs on the worker, so it leaves
+     * {@code levelSaving} alone; with saving suspended nothing queues more.
+     */
     static void flushChunkSaves(WorldServer[] worlds) throws InterruptedException {
-        // Let the worker finish first: concurrent writers can commit older chunk data last.
+        // Let the IO thread finish first: concurrent writers can commit older chunk data last.
         ThreadedFileIOBase.threadedIOInstance.waitForFinish();
         for (WorldServer world : worlds) {
-            if (world == null) continue;
-            boolean suspended = world.levelSaving;
-            try {
-                world.levelSaving = false;
-                // Vanilla can remove a loader just after new work is submitted to it. Drain that stranded work too.
-                world.saveChunkData();
-            } finally {
-                world.levelSaving = suspended;
-            }
+            if (world == null || world.theChunkProviderServer == null) continue;
+            // Vanilla can remove a loader just after new work is submitted to it. Drain that stranded work too.
+            world.theChunkProviderServer.saveExtraData();
         }
         ThreadedFileIOBase.threadedIOInstance.waitForFinish();
     }

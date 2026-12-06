@@ -197,6 +197,8 @@ public final class BackupFixtures {
             candidatesMock = mockStatic(BackupCandidates.class);
             candidatesMock.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any()))
                     .thenReturn(candidates);
+            candidatesMock.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any(), any()))
+                    .thenReturn(candidates);
 
             List<WorldFile> worldFiles = Arrays.stream(files)
                     .map(f -> WorldFile.from(BackupCandidates.OVERWORLD, world, f)).collect(Collectors.toList());

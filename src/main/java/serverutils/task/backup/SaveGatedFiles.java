@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import javax.annotation.Nullable;
 
@@ -42,6 +43,9 @@ final class SaveGatedFiles {
     private static final Set<String> COFH_REGISTRIES = new HashSet<>(
             Arrays.asList("EnderFrequencies.cfg", "EnderDestinations.cfg"));
 
+    /** Thaumcraft's labyrinth, and Salis Arcana's versioned format of it, with Hodgepodge's _old copy. */
+    private static final Pattern LABYRINTH = Pattern.compile("labyrinth(_v\\d+)?\\.dat(_old)?");
+
     private SaveGatedFiles() {}
 
     /**
@@ -69,8 +73,9 @@ final class SaveGatedFiles {
         boolean worldRoot = local.length == relative.length;
 
         if (local.length == 1) {
-            // Thaumic Horizons writes its pocket plane data on the overworld save event
-            return DIMENSION_FILES.contains(name) || (worldRoot && name.equals("pocketplane.dat"));
+            if (DIMENSION_FILES.contains(name)) return true;
+            // Thaumic Horizons and Thaumcraft write these on the overworld save event
+            return worldRoot && (name.equals("pocketplane.dat") || LABYRINTH.matcher(name).matches());
         }
         if (local.length != 2) return false;
         switch (local[0]) {
@@ -86,6 +91,29 @@ final class SaveGatedFiles {
             default:
                 return false;
         }
+    }
+
+    /**
+     * Whether a world save may add save-gated files to a directory the server thread lists: the world and dimension
+     * roots, and the folders below them that {@link #isSaveGated} covers. {@code local} is as for
+     * {@link #isDeferredDirectory}, empty for the root.
+     */
+    static boolean maySaveInto(String dimension, String local) {
+        switch (local) {
+            case "":
+            case "data":
+            case "RedstoneEther":
+                return true;
+            case "cofh":
+                return BackupCandidates.OVERWORLD.equals(dimension);
+            default:
+                return false;
+        }
+    }
+
+    /** An atomic save's temporary file, such as Hodgepodge's and SU's, which is gone once the save lands. */
+    static boolean isSaveTemporary(String name) {
+        return name.startsWith(".") && name.endsWith(".tmp");
     }
 
     /**

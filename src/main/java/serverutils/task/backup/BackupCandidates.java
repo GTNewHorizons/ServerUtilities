@@ -4,10 +4,12 @@ import static serverutils.ServerUtilities.LOGGER;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -60,6 +62,10 @@ public class BackupCandidates {
     private BiPredicate<String, String> deferral;
     private final List<Deferred> deferred = new ArrayList<>();
     private final List<File> removed = new ArrayList<>();
+    /** Decides which listed directories {@link #scanCreated} lists again. */
+    @Nullable
+    private BiPredicate<String, String> relist;
+    private final List<Deferred> relisted = new ArrayList<>();
     /** Where {@link #scanDeferred} collects what it finds, null outside of it. */
     @Nullable
     private List<WorldFile> found;
@@ -76,6 +82,16 @@ public class BackupCandidates {
      */
     public static BackupCandidates scanWorld(File dir, File backups, boolean relativeToWorld,
             @Nullable BiPredicate<String, String> deferral) throws IOException {
+        return scanWorld(dir, backups, relativeToWorld, deferral, null);
+    }
+
+    /**
+     * Like {@link #scanWorld(File, File, boolean, BiPredicate)}, and remembers the directories {@code relist} accepts,
+     * given the same arguments, so {@link #scanCreated} can look for files added to them since.
+     */
+    public static BackupCandidates scanWorld(File dir, File backups, boolean relativeToWorld,
+            @Nullable BiPredicate<String, String> deferral, @Nullable BiPredicate<String, String> relist)
+            throws IOException {
         if (!dir.exists()) {
             throw new IllegalArgumentException("World does not exist: " + dir);
         }
@@ -91,6 +107,7 @@ public class BackupCandidates {
         candidates.realRoot = dir.toPath().toRealPath();
         candidates.storage = storage;
         candidates.deferral = deferral;
+        candidates.relist = relist;
         candidates.scan(dir, candidates.realRoot, dir, OVERWORLD);
         return candidates;
     }
@@ -129,6 +146,61 @@ public class BackupCandidates {
             ancestors.clear();
             deferred.clear();
         }
+    }
+
+    /**
+     * Lists again the directories remembered by the first scan, and adds the files there that it didn't list and
+     * {@code accept} takes, such as files a save queued before the scan has since created. Doesn't look into
+     * subdirectories. Returns the files added.
+     */
+    public List<WorldFile> scanCreated(Predicate<WorldFile> accept) throws IOException {
+        List<WorldFile> added = new ArrayList<>();
+        try {
+            for (Deferred directory : relisted) {
+                try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory.real)) {
+                    for (Path path : stream) {
+                        WorldFile file = createdFile(directory, path);
+                        if (file == null || !accept.test(file)) continue;
+                        known.add(file.backing().toPath().toAbsolutePath().normalize());
+                        filesByDimension.computeIfAbsent(directory.dimension, k -> new ArrayList<>()).add(file);
+                        added.add(file);
+                    }
+                } catch (NoSuchFileException gone) {
+                    // Removed since the first scan
+                }
+            }
+            return added;
+        } finally {
+            relisted.clear();
+        }
+    }
+
+    /** The world's own regular file at {@code path} if the first scan didn't list it, else null. */
+    @Nullable
+    private WorldFile createdFile(Deferred directory, Path path) throws IOException {
+        String name = path.getFileName().toString();
+        if (SaveGatedFiles.isSaveTemporary(name)) return null;
+        File child = new File(directory.directory, name);
+        try {
+            if (known.contains(child.toPath().toAbsolutePath().normalize())) return null;
+        } catch (InvalidPathException undecodable) {
+            return null;
+        }
+        BasicFileAttributes attributes;
+        try {
+            attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException gone) {
+            return null;
+        }
+        if (!attributes.isRegularFile()) return null;
+        WorldFile file = WorldFile.from(
+                directory.dimension,
+                directory.dimensionRoot,
+                relativeToWorld ? scanRoot : directory.dimensionRoot,
+                child);
+        file.listedModified = attributes.lastModifiedTime().toMillis();
+        file.worldRelative = relativeToWorld;
+        return file;
     }
 
     public boolean isLink(WorldFile file) {
@@ -270,6 +342,12 @@ public class BackupCandidates {
 
         if (!ancestors.add(real)) return;
 
+        if (relist != null && found == null
+                && relist.test(dimension, relativize(dimensionRoot, directory))
+                && real.equals(realRoot.resolve(scanRoot.toPath().relativize(directory.toPath())))) {
+            relisted.add(new Deferred(directory, real, dimensionRoot, dimension, Collections.emptyList()));
+        }
+
         try {
             List<WorldFile> files = filesByDimension.computeIfAbsent(dimension, k -> new ArrayList<>());
             boolean isSaveRoot = directory.equals(dimensionRoot) && dimension.equals(OVERWORLD);
@@ -314,6 +392,7 @@ public class BackupCandidates {
                             if (Files.exists(path)) throw gone;
                         }
                     } else if (attributes.isRegularFile()) {
+                        if (SaveGatedFiles.isSaveTemporary(child.getName())) return FileVisitResult.CONTINUE;
                         // Only a link can leave this directory, which is already known to be outside backup storage.
                         if (link && FileUtils.isInsideAny(path.toRealPath(), storage)) return FileVisitResult.CONTINUE;
                         WorldFile file = WorldFile

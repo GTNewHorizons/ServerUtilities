@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -66,6 +67,8 @@ import net.minecraft.world.WorldProvider;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.storage.AnvilChunkLoader;
 import net.minecraft.world.chunk.storage.RegionFileCache;
+import net.minecraft.world.gen.ChunkProviderServer;
+import net.minecraft.world.storage.ThreadedFileIOBase;
 import net.minecraftforge.common.DimensionManager;
 
 import org.apache.commons.io.IOUtils;
@@ -215,16 +218,18 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     }
 
     @Test
-    public void flushChunkSaves_DrainsStrandedWorkAndRestoresFlags() throws Exception {
+    public void flushChunkSaves_DrainsStrandedWorkWithoutResumingSaving() throws Exception {
         WorldServer worldServer = mock(WorldServer.class);
         worldServer.levelSaving = true;
+        worldServer.theChunkProviderServer = mock(ChunkProviderServer.class);
         File regionRoot = FileUtils.ensureExists(new File(build, "stranded"));
         StallingLoader loader = new StallingLoader(regionRoot);
         doAnswer(invocation -> {
-            assertFalse("Saving must be enabled while flushing", worldServer.levelSaving);
+            // Off the server thread, turning saving back on would let the server save meanwhile
+            assertTrue(worldServer.levelSaving);
             loader.saveExtraData();
             return null;
-        }).when(worldServer).saveChunkData();
+        }).when(worldServer.theChunkProviderServer).saveExtraData();
 
         try {
             // Chunk 1 is queued after the IO thread found the loader idle, so only saveChunkData can drain it.
@@ -250,10 +255,11 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     }
 
     @Test
-    public void flushChunkSaves_WhenFlushFails_RestoresFlags() {
+    public void flushChunkSaves_WhenFlushFails_Throws() {
         WorldServer worldServer = mock(WorldServer.class);
         worldServer.levelSaving = true;
-        doThrow(new IllegalStateException("flush failed")).when(worldServer).saveChunkData();
+        worldServer.theChunkProviderServer = mock(ChunkProviderServer.class);
+        doThrow(new IllegalStateException("flush failed")).when(worldServer.theChunkProviderServer).saveExtraData();
 
         assertThrows(
                 IllegalStateException.class,
@@ -598,7 +604,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
 
         BackupResult.Save result;
         try (MockedStatic<BackupCandidates> candidates = mockStatic(BackupCandidates.class)) {
-            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any()))
+            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any(), any()))
                     .thenReturn(candidateMock);
             result = routine.save(otherThread).get(5, TimeUnit.SECONDS);
         } finally {
@@ -625,7 +631,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         ExecutorService otherThread = Executors.newSingleThreadExecutor();
         BackupResult.Save result;
         try (MockedStatic<BackupCandidates> candidates = mockStatic(BackupCandidates.class)) {
-            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any()))
+            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any(), any()))
                     .thenReturn(candidateMock);
             result = routine.save(otherThread).get(5, TimeUnit.SECONDS);
         } finally {
@@ -1201,11 +1207,12 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
 
         // Save-gated files, and everything in the folders the worker lists
         String[] stable = { "level.dat", "level.dat_old", "forcedchunks.dat", "multipart.dat", "pocketplane.dat",
-                "data/villages.dat", "data/Forestry.dat", "RedstoneEther/node1.dat", "RedstoneEther/dimMap.dat",
-                "cofh/EnderFrequencies.cfg", "cofh/EnderDestinations.cfg", "DIM7/level.dat", "DIM7/forcedchunks.dat",
-                "DIM7/multipart.dat", "DIM7/data/villages.dat", "DIM7/RedstoneEther/fmap.dat",
-                "DIM7/region/r.0.0.mca_backup", "AE2/spawndata/0_0_0.dat", "AE2/spawndata/nested/unrecognized.dat",
-                "betterquesting/QuestDatabase.json", "betterquesting/QuestProgress/player.json",
+                "labyrinth.dat", "labyrinth.dat_old", "labyrinth_v2.dat", "labyrinth_v2.dat_old", "data/villages.dat",
+                "data/Forestry.dat", "RedstoneEther/node1.dat", "RedstoneEther/dimMap.dat", "cofh/EnderFrequencies.cfg",
+                "cofh/EnderDestinations.cfg", "DIM7/level.dat", "DIM7/forcedchunks.dat", "DIM7/multipart.dat",
+                "DIM7/data/villages.dat", "DIM7/RedstoneEther/fmap.dat", "DIM7/region/r.0.0.mca_backup",
+                "AE2/spawndata/0_0_0.dat", "AE2/spawndata/nested/unrecognized.dat", "betterquesting/QuestDatabase.json",
+                "betterquesting/QuestProgress/player.json",
                 "betterquesting/backup/3.8.75-GTNH/QuestDatabase_backup_3.8.75-GTNH.json", "gtnhteams/team.json",
                 "EnderStorage/data1.dat", "backpacks/backpacks/backpack.dat", "gregtech/Pollution.0.0.dat",
                 "DIM7/gregtech/UO.0.0.dat", "DIM7/DIM7/gregtech/Pollution.0.0.dat", "buildcraft/zonemap/world/r0,0.nbt",
@@ -1218,7 +1225,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
                 "AE2/level.dat", "DIM7/extra/multipart.dat", "DIM7/DIM7/forcedchunks.dat", "DIM7/pocketplane.dat",
                 "cofh/other.cfg", "DIM7/cofh/EnderFrequencies.cfg", "DIM7/betterquesting/QuestDatabase.json",
                 "DIM7/tempora/blocks.db", "extra/gregtech/Pollution.0.0.dat", "DIM7/opencomputers/drive/file.lua",
-                "DIM7/playerdata/player.dat", "playerdata/nested/player.dat" };
+                "DIM7/playerdata/player.dat", "playerdata/nested/player.dat", "DIM7/labyrinth.dat", "labyrinth_vx.dat",
+                "labyrinth.dat.bak" };
 
         int previousLevel = ServerUtilitiesConfig.backups.compression_level;
         try {
@@ -1347,6 +1355,56 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         List<String> sorted = new ArrayList<>(list);
         Collections.sort(sorted);
         return sorted;
+    }
+
+    @Test(timeout = 60_000)
+    public void save_LeavesTheSavesQueuedWritesToTheWorker() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.useSeparateThread = true;
+        options.world = world;
+        writeNamed("data/villages.dat");
+        writeNamed("labyrinth.dat");
+        // Left behind by a save that never finished
+        writeNamed("data/.villages.dat-1.tmp");
+
+        // Stands in for the writes a save queued, still pending when the server thread is done
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ThreadedFileIOBase.threadedIOInstance.queueIO(() -> {
+            writing.countDown();
+            try {
+                if (!release.await(20, TimeUnit.SECONDS)) return false;
+                Files.write(new File(world, "data/villages.dat").toPath(), new byte[] { 2 });
+                Files.write(new File(world, "labyrinth.dat").toPath(), new byte[] { 3 });
+                Files.write(new File(world, "data/created.dat").toPath(), new byte[] { 4 });
+            } catch (InterruptedException | IOException e) {
+                throw new AssertionError(e);
+            }
+            return false;
+        });
+        assertTrue(writing.await(10, TimeUnit.SECONDS));
+
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            CompletableFuture<BackupResult.Save> saving;
+            try {
+                saving = new BackupRoutine(universe, options).save(worker);
+                assertFalse("The worker waits for the queued writes", saving.isDone());
+            } finally {
+                release.countDown();
+            }
+            BackupResult.Save result = saving.get(30, TimeUnit.SECONDS);
+            assertNull(result.error);
+
+            try (ZipFile zip = new ZipFile(result.destination)) {
+                assertArchived(zip, "rewritten", "data/villages.dat", new byte[] { 2 });
+                assertArchived(zip, "rewritten", "labyrinth.dat", new byte[] { 3 });
+                assertArchived(zip, "created", "data/created.dat", new byte[] { 4 });
+                assertNull(zip.getEntry(FileUtils.getRelativePath(new File(world, "data/.villages.dat-1.tmp"))));
+            }
+        } finally {
+            worker.shutdownNow();
+        }
     }
 
     @Test
