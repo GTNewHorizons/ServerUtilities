@@ -1284,7 +1284,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         options.snapshotMetaFiles = true;
         options.world = world;
         String[] reported = { "level.dat", "data/villages.dat", "betterquesting/QuestDatabase.json" };
-        String[] quiet = { "buildcraft/zonemap/world/r0,0.nbt", "playerdata/player.dat", "DIM7/region/r.0.0.mca" };
+        String[] quiet = { "buildcraft/zonemap/world/r0,0.nbt", "playerdata/player.dat", "DIM7/region/r.0.0.mca",
+                "opencomputers/state/0/1.2/screen_buffer" };
         String tempora = "tempora/databases/blocks.db";
         String[] live = { "DIM7/data/DistantHorizons.sqlite-wal", "opencomputers/drive/init.lua" };
         for (String name : reported) writeNamed(name);

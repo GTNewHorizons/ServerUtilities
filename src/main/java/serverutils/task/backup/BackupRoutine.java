@@ -978,9 +978,8 @@ public class BackupRoutine {
         if (captured == null) {
             compressor.addFileToArchive(file.backing(), entry);
             // Read live on the promise that nothing rewrites it; say so if that was wrong
-            if (spool != null && changedWhileFrozen(file)) {
-                if (live.contains(file, world)) result.liveFilesChanged.add(entry);
-                else if (!SaveGatedFiles.mayChange(file, world)) result.changedFiles.add(entry);
+            if (spool != null && !SaveGatedFiles.mayChange(file, world) && changedWhileFrozen(file)) {
+                (live.contains(file, world) ? result.liveFilesChanged : result.changedFiles).add(entry);
             }
         } else {
             spoolChannel.position(captured.offset);

@@ -88,12 +88,16 @@ final class SaveGatedFiles {
         }
     }
 
-    /** Whether a world file read live may change during the backup without that being a problem worth reporting. */
+    /**
+     * Whether a world file read live may change during the backup without that being worth reporting. BuildCraft's zone
+     * maps are a cache it rebuilds. OpenComputers' threads rewrite its state files whenever a screen or computer is
+     * serialized, every few seconds near players.
+     */
     static boolean mayChange(WorldFile file, Path world) {
         String[] relative = relativePath(file, world);
-        return relative != null && relative.length > 2
-                && relative[0].equals("buildcraft")
-                && relative[1].equals("zonemap");
+        if (relative == null || relative.length <= 2) return false;
+        return relative[0].equals("buildcraft") && relative[1].equals("zonemap")
+                || relative[0].equals("opencomputers") && relative[1].equals("state");
     }
 
     /** The file's path below the world folder, or null if it is somewhere else. */
