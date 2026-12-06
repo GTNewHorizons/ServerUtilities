@@ -40,6 +40,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -64,7 +65,6 @@ import net.minecraft.world.WorldServer;
 import net.minecraft.world.storage.ISaveHandler;
 import net.minecraft.world.storage.ThreadedFileIOBase;
 import net.minecraftforge.common.DimensionManager;
-import net.minecraftforge.common.ForgeChunkManager;
 
 import org.apache.commons.io.output.CountingOutputStream;
 import org.apache.logging.log4j.Level;
@@ -106,11 +106,8 @@ public class BackupRoutine {
     private static Object worldSavingOwner;
     /** Set once the suspending save is done, until saving resumes. Nothing may save world data in between. */
     private static volatile boolean savingFrozen;
-    /**
-     * Dimensions whose unload waits for saving to resume, since unloading saves the world first. True when Forge queued
-     * the unload for nothing keeping the dimension loaded, rather than a mod asking for it.
-     */
-    private static final Map<Integer, Boolean> deferredUnloads = new LinkedHashMap<>();
+    /** Dimensions whose unload waits for saving to resume, since unloading saves the world first. */
+    private static final Set<Integer> deferredUnloads = new LinkedHashSet<>();
     /** Whether the running backup logs where the writes it holds back come from. */
     private static volatile boolean logWrites;
     /** The stacks of the held saves already logged during this backup. */
@@ -301,45 +298,29 @@ public class BackupRoutine {
 
     /**
      * Called on the server thread before Forge unloads the dimensions in {@code queue}. While saving is suspended this
-     * takes them out of the queue; once it resumes it puts back those still loaded and without players, and with no
-     * chunks loaded again unless a mod asked for the unload.
+     * takes them out of the queue; once it resumes it puts back those still loaded and without players.
      */
     public static void deferUnloads(List<Integer> queue) {
-        deferUnloads(queue, DimensionManager::getWorld, BackupRoutine::isIdle);
+        deferUnloads(queue, DimensionManager::getWorld);
     }
 
-    static void deferUnloads(List<Integer> queue, IntFunction<WorldServer> worlds, Predicate<WorldServer> idle) {
+    static void deferUnloads(List<Integer> queue, IntFunction<WorldServer> worlds) {
         synchronized (WORLD_SAVING_LOCK) {
             if (!worldSaveStates.isEmpty()) {
                 for (int id : queue) {
-                    WorldServer world = worlds.apply(id);
-                    boolean forIdle = world != null && idle.test(world);
-                    if (!deferredUnloads.containsKey(id)) LOGGER.info("Dimension {} will unload after the backup", id);
-                    deferredUnloads.merge(id, forIdle, Boolean::logicalAnd);
+                    if (deferredUnloads.add(id)) LOGGER.info("Dimension {} will unload after the backup", id);
                 }
                 queue.clear();
                 return;
             }
             if (deferredUnloads.isEmpty()) return;
-            deferredUnloads.forEach((id, forIdle) -> {
+            for (int id : deferredUnloads) {
                 WorldServer world = worlds.apply(id);
-                // Forge checks neither on unloading: anyone who came back keeps it loaded, and so do chunks loaded
-                // since, unless a mod asked for the unload
-                if (world != null && world.playerEntities.isEmpty()
-                        && (!forIdle || idle.test(world))
-                        && !queue.contains(id)) {
-                    queue.add(id);
-                }
-            });
+                // Forge doesn't check for players when unloading, and anyone who came back meanwhile keeps it loaded
+                if (world != null && world.playerEntities.isEmpty() && !queue.contains(id)) queue.add(id);
+            }
             deferredUnloads.clear();
         }
-    }
-
-    /** What Forge checks before it queues a dimension to unload on its own. */
-    private static boolean isIdle(WorldServer world) {
-        return world.theChunkProviderServer.loadedChunks.isEmpty()
-                && ForgeChunkManager.getPersistentChunksFor(world).isEmpty()
-                && !DimensionManager.shouldLoadSpawn(world.provider.dimensionId);
     }
 
     /** Forgets unloads held for a server that has stopped. */

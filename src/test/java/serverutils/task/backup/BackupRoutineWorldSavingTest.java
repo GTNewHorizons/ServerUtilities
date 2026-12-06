@@ -17,11 +17,9 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
-import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -29,7 +27,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Predicate;
 
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.world.MinecraftException;
@@ -43,8 +40,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 public class BackupRoutineWorldSavingTest {
-
-    private static final Predicate<WorldServer> IDLE = w -> true;
 
     private WorldServer world;
     private final Object owner = new Object();
@@ -334,18 +329,18 @@ public class BackupRoutineWorldSavingTest {
         List<Integer> queue = new ArrayList<>(Arrays.asList(1, 7));
 
         suspend(owner);
-        BackupRoutine.deferUnloads(queue, worlds::get, IDLE);
+        BackupRoutine.deferUnloads(queue, worlds::get);
         assertTrue(queue.isEmpty());
         queue.add(1);
-        BackupRoutine.deferUnloads(queue, worlds::get, IDLE);
+        BackupRoutine.deferUnloads(queue, worlds::get);
         assertTrue(queue.isEmpty());
 
         BackupRoutine.resumeWorldSaving(owner);
-        BackupRoutine.deferUnloads(queue, worlds::get, IDLE);
+        BackupRoutine.deferUnloads(queue, worlds::get);
         assertEquals(Arrays.asList(1, 7), queue);
 
         queue.clear();
-        BackupRoutine.deferUnloads(queue, worlds::get, IDLE);
+        BackupRoutine.deferUnloads(queue, worlds::get);
         assertTrue("Each held unload is queued once", queue.isEmpty());
     }
 
@@ -358,41 +353,19 @@ public class BackupRoutineWorldSavingTest {
         List<Integer> queue = new ArrayList<>(Arrays.asList(1, 2, 3, 4));
 
         suspend(owner);
-        BackupRoutine.deferUnloads(queue, worlds::get, IDLE);
+        BackupRoutine.deferUnloads(queue, worlds::get);
         BackupRoutine.resumeWorldSaving(owner);
         queue.add(4);
-        BackupRoutine.deferUnloads(queue, worlds::get, IDLE);
+        BackupRoutine.deferUnloads(queue, worlds::get);
 
         assertEquals(Arrays.asList(4, 3), queue);
-    }
-
-    @Test
-    public void deferUnloads_AfterResume_KeepsIdleDimensionsThatLoadedChunksSince() throws Exception {
-        Map<Integer, WorldServer> worlds = new HashMap<>();
-        for (int id = 2; id <= 4; id++) worlds.put(id, worldWithPlayers(0));
-        Set<WorldServer> busy = new HashSet<>();
-        busy.add(worlds.get(3));
-        Predicate<WorldServer> idle = w -> !busy.contains(w);
-        List<Integer> queue = new ArrayList<>(Arrays.asList(2, 3, 4));
-
-        suspend(owner);
-        BackupRoutine.deferUnloads(queue, worlds::get, idle);
-        busy.add(worlds.get(2));
-        busy.add(worlds.get(4));
-        // A mod asks for 4 to unload, chunks and all
-        queue.add(4);
-        BackupRoutine.deferUnloads(queue, worlds::get, idle);
-        BackupRoutine.resumeWorldSaving(owner);
-        BackupRoutine.deferUnloads(queue, worlds::get, idle);
-
-        assertEquals("Only unloads a mod asked for go ahead with chunks loaded", Arrays.asList(3, 4), queue);
     }
 
     @Test
     public void deferUnloads_WhenNotSuspended_LeavesTheQueue() throws Exception {
         List<Integer> queue = new ArrayList<>(Arrays.asList(5));
 
-        BackupRoutine.deferUnloads(queue, id -> { throw new AssertionError("Nothing held to look up"); }, IDLE);
+        BackupRoutine.deferUnloads(queue, id -> { throw new AssertionError("Nothing held to look up"); });
 
         assertEquals(Arrays.asList(5), queue);
     }
@@ -402,11 +375,11 @@ public class BackupRoutineWorldSavingTest {
         WorldServer empty = worldWithPlayers(0);
         List<Integer> queue = new ArrayList<>(Arrays.asList(5));
         suspend(owner);
-        BackupRoutine.deferUnloads(queue, id -> empty, IDLE);
+        BackupRoutine.deferUnloads(queue, id -> empty);
         BackupRoutine.resumeWorldSaving(owner);
 
         BackupRoutine.clearDeferredUnloads();
-        BackupRoutine.deferUnloads(queue, id -> empty, IDLE);
+        BackupRoutine.deferUnloads(queue, id -> empty);
 
         assertTrue(queue.isEmpty());
     }
