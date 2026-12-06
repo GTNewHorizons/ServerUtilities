@@ -47,6 +47,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1037,7 +1038,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
                 "AE2/level.dat", "DIM7/extra/multipart.dat", "DIM7/DIM7/forcedchunks.dat", "DIM7/pocketplane.dat",
                 "cofh/other.cfg", "DIM7/cofh/EnderFrequencies.cfg", "DIM7/betterquesting/QuestDatabase.json",
                 "DIM7/tempora/blocks.db", "extra/gregtech/Pollution.0.0.dat", "opencomputers/drive/file.lua",
-                "playerdata/player.dat", "stats/player.json" };
+                "DIM7/playerdata/player.dat", "playerdata/nested/player.dat" };
 
         int previousLevel = ServerUtilitiesConfig.backups.compression_level;
         try {
@@ -1077,6 +1078,81 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         } finally {
             ServerUtilitiesConfig.backups.compression_level = previousLevel;
         }
+    }
+
+    @Test
+    public void playerFiles_SavedDuringBackup_KeepTheirContentsFromBefore() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        UUID id = UUID.randomUUID();
+        String[] saved = { "playerdata/" + id + ".dat", "playerdata/Steve.baub", "playerdata/steve.thaum",
+                "stats/" + id + ".json" };
+        String unhooked = "playerdata/" + UUID.randomUUID() + ".dat";
+        for (String name : saved) writeNamed(name);
+        writeNamed(unhooked);
+
+        ICompress spy = spy(new CommonsCompressor());
+        doAnswer(call -> {
+            PlayerFileGuard.onPlayerSave(id, "Steve");
+            for (String name : saved) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+            // Not copied up front, so a write no hook saw is read as the worker finds it
+            Files.write(new File(world, unhooked).toPath(), new byte[] { 99 });
+            return call.callRealMethod();
+        }).when(spy).createOutputStream(any());
+
+        BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+        assertNull(result.error);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            for (String name : saved) assertArchived(zip, "saved", name, name.getBytes(StandardCharsets.UTF_8));
+            assertArchived(zip, "unhooked", unhooked, new byte[] { 99 });
+        }
+
+        // The hooks do nothing once the backup has ended
+        PlayerFileGuard.onPlayerSave(id, "Steve");
+    }
+
+    @Test
+    public void snapshotFiles_FilesReadLiveThatChange_AreReported() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        String[] reported = { "level.dat", "data/villages.dat", "betterquesting/QuestDatabase.json" };
+        String[] quiet = { "buildcraft/zonemap/world/r0,0.nbt", "playerdata/player.dat", "DIM7/region/r.0.0.mca" };
+        String tempora = "tempora/databases/blocks.db";
+        for (String name : reported) writeNamed(name);
+        for (String name : quiet) writeNamed(name);
+        writeNamed(tempora);
+
+        for (boolean excludeTempora : new boolean[] { false, true }) {
+            options.excludedBackupFiles = excludeTempora
+                    ? Collections
+                            .singletonList(FileUtils.getRelativePath(world.getParentFile()) + "/$WORLDNAME/tempora/**")
+                    : Collections.emptyList();
+            ICompress spy = spy(new CommonsCompressor());
+            doAnswer(call -> {
+                Thread.sleep(10);
+                for (String name : reported) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+                for (String name : quiet) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+                Files.write(new File(world, tempora).toPath(), new byte[] { 99 });
+                return call.callRealMethod();
+            }).when(spy).createOutputStream(any());
+
+            BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+            assertNull(result.error);
+            List<String> expected = new ArrayList<>();
+            for (String name : reported) expected.add(FileUtils.getRelativePath(new File(world, name)));
+            Collections.sort(expected);
+            List<String> actual = new ArrayList<>(result.changedFiles);
+            Collections.sort(actual);
+            assertEquals(expected, actual);
+            assertEquals(!excludeTempora, result.temporaChanged);
+        }
+
+        // Nothing written during the backup
+        options.excludedBackupFiles = Collections.emptyList();
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+        assertNull(result.error);
+        assertEquals(Collections.emptyList(), result.changedFiles);
+        assertFalse(result.temporaChanged);
     }
 
     @Test

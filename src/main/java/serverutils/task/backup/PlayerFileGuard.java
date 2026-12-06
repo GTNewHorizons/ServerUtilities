@@ -1,0 +1,173 @@
+package serverutils.task.backup;
+
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.zip.ZipEntry;
+
+import javax.annotation.Nullable;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import com.gtnewhorizon.gtnhlib.eventbus.EventBusSubscriber;
+
+import cpw.mods.fml.common.eventhandler.EventPriority;
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.PlayerEvent;
+import serverutils.lib.util.FileUtils;
+
+/**
+ * Keeps player files out of the server-thread snapshot. Player saves aren't held back by suspended world saving, so
+ * every save hooks in here first, and the player's files are copied into the spool before they are written. The worker
+ * copies the rest when it gets to them. Either way each copy is from before any write during the backup.
+ * <p>
+ * Files are found by the player's UUID and name, since mods name their files after either.
+ */
+@EventBusSubscriber
+public final class PlayerFileGuard {
+
+    private static final Logger LOGGER = LogManager.getLogger();
+
+    @Nullable
+    private static volatile PlayerFileGuard active;
+
+    /** Files by their name up to the first dot, lower case. */
+    private final Map<String, List<WorldFile>> byKey = new HashMap<>();
+    private final Map<WorldFile, Slot> slots = new IdentityHashMap<>();
+
+    private final Object appendLock = new Object();
+    private final FileChannel channel;
+    private final OutputStream output;
+    private final byte[] buffer = new byte[64 * 1024];
+    private boolean closed;
+
+    PlayerFileGuard(File spool, Collection<WorldFile> files) throws IOException {
+        for (WorldFile file : files) {
+            byKey.computeIfAbsent(key(file.name()), k -> new ArrayList<>()).add(file);
+            slots.put(file, new Slot());
+        }
+        channel = FileChannel.open(spool.toPath(), StandardOpenOption.WRITE);
+        channel.position(channel.size());
+        output = new BufferedOutputStream(Channels.newOutputStream(channel), buffer.length);
+    }
+
+    /** Whether the file belongs to a player: directly in the world's playerdata or stats folder. */
+    static boolean isPlayerFile(WorldFile file) {
+        if (!BackupCandidates.OVERWORLD.equals(file.dimension)) return false;
+        String path = file.relativePath();
+        int slash = path.indexOf('/');
+        if (slash < 0 || path.indexOf('/', slash + 1) >= 0) return false;
+        String folder = path.substring(0, slash);
+        return folder.equals("playerdata") || folder.equals("stats");
+    }
+
+    /** Called before anything writes a player's files. */
+    public static void onPlayerSave(UUID id, String name) {
+        PlayerFileGuard guard = active;
+        if (guard != null) guard.stagePlayer(id, name);
+    }
+
+    // Some mods write player files on logout, before the logout save (CosmeticArmorReworked)
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        onPlayerSave(event.player.getUniqueID(), event.player.getCommandSenderName());
+    }
+
+    static void activate(PlayerFileGuard guard) {
+        active = guard;
+    }
+
+    int size() {
+        return slots.size();
+    }
+
+    void stagePlayer(UUID id, String name) {
+        for (String key : new String[] { id.toString(), name }) {
+            for (WorldFile file : byKey.getOrDefault(key(key), Collections.emptyList())) {
+                stage(file, slots.get(file));
+            }
+        }
+    }
+
+    /**
+     * Where the file's bytes from before any player save during the backup sit in the spool, copying them first if
+     * needed, or null if this guard doesn't cover the file.
+     */
+    @Nullable
+    BackupRoutine.SpoolEntry entry(WorldFile file) throws IOException {
+        Slot slot = slots.get(file);
+        if (slot == null) return null;
+        synchronized (slot) {
+            stage(file, slot);
+            if (slot.failure != null) {
+                throw new IOException("Could not copy " + file.backing() + " before it was saved", slot.failure);
+            }
+            return slot.entry;
+        }
+    }
+
+    private void stage(WorldFile file, Slot slot) {
+        synchronized (slot) {
+            if (slot.entry != null || slot.failure != null) return;
+            try {
+                slot.entry = append(file);
+            } catch (IOException | RuntimeException e) {
+                LOGGER.warn("Could not copy {} for the backup before it was saved", file.backing(), e);
+                slot.failure = e;
+            }
+        }
+    }
+
+    private BackupRoutine.SpoolEntry append(WorldFile file) throws IOException {
+        synchronized (appendLock) {
+            if (closed) throw new IOException("The backup has ended");
+            ZipEntry captured = new ZipEntry(FileUtils.getRelativePath(file.backing()));
+            try {
+                BackupRoutine.captureFile(file, captured, output, buffer);
+            } finally {
+                // A failed copy leaves bytes behind, so the end is wherever the channel is now
+                output.flush();
+            }
+            return new BackupRoutine.SpoolEntry(captured, channel.position() - captured.getSize());
+        }
+    }
+
+    /** Stops the hooks and closes the spool; a copy in progress finishes first. */
+    void close() throws IOException {
+        if (active == this) active = null;
+        synchronized (appendLock) {
+            if (closed) return;
+            closed = true;
+            try {
+                output.close();
+            } finally {
+                channel.close();
+            }
+        }
+    }
+
+    private static String key(String name) {
+        int dot = name.indexOf('.');
+        return (dot < 0 ? name : name.substring(0, dot)).toLowerCase(Locale.ROOT);
+    }
+
+    private static final class Slot {
+
+        BackupRoutine.SpoolEntry entry;
+        Exception failure;
+    }
+}

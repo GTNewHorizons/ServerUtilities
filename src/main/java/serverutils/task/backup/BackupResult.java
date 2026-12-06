@@ -3,6 +3,8 @@ package serverutils.task.backup;
 import java.io.File;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 import javax.annotation.Nullable;
 
@@ -42,6 +44,11 @@ public class BackupResult {
 
         public int newFiles;
         public int unmodifiedFiles;
+
+        /** Entries read live that something wrote during the backup, so their copies may be inconsistent. */
+        public final List<String> changedFiles = new ArrayList<>();
+        /** Whether Tempora wrote its databases during the backup. */
+        public boolean temporaChanged;
 
         public Throwable error;
 

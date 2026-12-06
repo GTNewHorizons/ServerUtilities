@@ -100,6 +100,8 @@ public class BackupRoutine {
      */
     private File spool;
     private FileChannel spoolChannel;
+    /** Copies player files on demand while the archive is written. */
+    private PlayerFileGuard playerFiles;
     /** ranks.txt and players.txt: outside the world, but snapshotted with it. */
     private final Set<File> serverFiles = new HashSet<>();
     /** When world saving was suspended and every pending write had landed. A world file read live is older. */
@@ -399,7 +401,15 @@ public class BackupRoutine {
                         "file scan",
                         candidates.count() + " files, " + candidates.deferredCount() + " folders left to the worker");
                 long bytes = snapshotFiles(candidates);
-                recordTiming("file snapshot", snapshot.size() + " files, " + FileUtils.getSizeString(bytes));
+                playerFiles = new PlayerFileGuard(spool, candidates.getFiles(PlayerFileGuard::isPlayerFile));
+                PlayerFileGuard.activate(playerFiles);
+                recordTiming(
+                        "file snapshot",
+                        snapshot.size() + " files, "
+                                + FileUtils.getSizeString(bytes)
+                                + ", "
+                                + playerFiles.size()
+                                + " player files left to the worker");
             }
 
             prepared = true;
@@ -435,11 +445,6 @@ public class BackupRoutine {
         } else {
             List<WorldFile> found = candidates.scanDeferred();
             candidates.removeMatching(options.excludedBackupFiles, options.world.getName(), found);
-            Path world = options.world.toPath().toAbsolutePath().normalize();
-            if (spool != null && found.stream().anyMatch(f -> SaveGatedFiles.isTempora(f, world))) {
-                LOGGER.warn(
-                        "Tempora's databases are copied while Tempora writes to them, so their copies in this backup may be inconsistent. Use excluded_backup_files to leave them out.");
-            }
         }
         if (options.onlyClaimed) keepClaimedRegions(candidates);
         // Globbed here rather than before the snapshot, so large folders don't stall the server thread.
@@ -479,7 +484,7 @@ public class BackupRoutine {
         int regionCount = 0;
         int chunkCount = 0;
 
-        List<String> changed = new ArrayList<>();
+        List<String> changed = result.changedFiles;
         InputStream spoolInput = null;
         if (spool != null) {
             spoolChannel = FileChannel.open(spool.toPath(), StandardOpenOption.READ);
@@ -525,10 +530,14 @@ public class BackupRoutine {
             }
 
             SpoolEntry captured = snapshot.get(entry);
+            if (captured == null && playerFiles != null) captured = playerFiles.entry(file);
             if (captured == null) {
                 compressor.addFileToArchive(file.backing(), entry);
                 // Read live on the promise that nothing rewrites it; say so if that was wrong
-                if (spool != null && changedWhileFrozen(file, world)) changed.add(entry);
+                if (spool != null && changedWhileFrozen(file)) {
+                    if (SaveGatedFiles.isTempora(file, world)) result.temporaChanged = true;
+                    else if (!SaveGatedFiles.mayChange(file, world)) changed.add(entry);
+                }
             } else {
                 spoolChannel.position(captured.offset);
                 compressor.addStreamToArchive(spoolInput, new ZipEntry(captured.entry));
@@ -546,6 +555,10 @@ public class BackupRoutine {
                     "{} files changed during the backup, so their copies in it may be inconsistent: {}",
                     changed.size(),
                     named);
+        }
+        if (result.temporaChanged) {
+            LOGGER.warn(
+                    "Tempora wrote its databases during the backup, so their copies in it may be inconsistent. Use excluded_backup_files to leave them out.");
         }
 
         try {
@@ -600,6 +613,12 @@ public class BackupRoutine {
         }
 
         try {
+            if (playerFiles != null) playerFiles.close();
+        } catch (IOException e) {
+            LOGGER.warn("Could not close backup snapshot {}", spool, e);
+        }
+
+        try {
             // Before the temp folder goes: Windows cannot delete an open file.
             if (spoolChannel != null) spoolChannel.close();
         } catch (IOException e) {
@@ -623,6 +642,7 @@ public class BackupRoutine {
         snapshot.clear();
         spool = null;
         spoolChannel = null;
+        playerFiles = null;
         serverFiles.clear();
         dimToRegionToChunkPos.clear();
         timings.clear();
@@ -755,7 +775,10 @@ public class BackupRoutine {
         return offset;
     }
 
-    /** Which listed files the snapshot copies: misc world files that aren't save-gated, and the server files. */
+    /**
+     * Which listed files the snapshot copies: misc world files that aren't save-gated, and the server files. Player
+     * files are left to {@link PlayerFileGuard}.
+     */
     static Predicate<WorldFile> snapshotSelector(Path world, BackupCandidates candidates, Set<File> serverFiles)
             throws IOException {
         Path realWorld = world.toRealPath();
@@ -763,7 +786,7 @@ public class BackupRoutine {
         return f -> {
             if (f.kind() != WorldFile.Kind.MISC) return false;
             if (f.dimension == null) return serverFiles.contains(f.backing());
-            if (FileUtils.isRegionFile(f.backing())) return false;
+            if (FileUtils.isRegionFile(f.backing()) || PlayerFileGuard.isPlayerFile(f)) return false;
             if (!SaveGatedFiles.isSaveGated(f, world) || candidates.isLink(f)) return true;
             // Candidates follow links, so confirm this really is the world's own file and not a link elsewhere
             return !worldDirectories
@@ -816,7 +839,7 @@ public class BackupRoutine {
         }
     }
 
-    private static final class SpoolEntry {
+    static final class SpoolEntry {
 
         final ZipEntry entry;
         final long offset;
@@ -831,15 +854,16 @@ public class BackupRoutine {
      * Whether a world file read live was written after world saving was suspended, when nothing should write it. Region
      * files are left out: loading a chunk can create an empty one.
      */
-    private boolean changedWhileFrozen(WorldFile file, Path world) throws IOException {
-        if (file.kind() != WorldFile.Kind.MISC || file.dimension == null || SaveGatedFiles.mayChange(file, world)) {
-            return false;
-        }
+    private boolean changedWhileFrozen(WorldFile file) {
+        if (file.kind() != WorldFile.Kind.MISC || file.dimension == null) return false;
         long modified;
         try {
             modified = file.currentMtime();
         } catch (NoSuchFileException deleted) {
             return true;
+        } catch (IOException e) {
+            LOGGER.debug("Could not check whether {} changed during the backup", file.backing(), e);
+            return false;
         }
         // A time in the future says more about the clock than about the file
         return modified > frozenAt && modified <= System.currentTimeMillis();

@@ -14,7 +14,7 @@ public abstract class MixinMapStorage_BackupFreeze {
 
     // World saves skip this while a backup has saving suspended, but some mods call it directly (Thaumic Exploration's
     // bound jars). The data stays dirty in memory, and the first world save after the backup writes it.
-    @Inject(method = "saveAllData", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "saveAllData", at = @At("HEAD"), cancellable = true, require = 1)
     private void serverutilities$holdDuringBackup(CallbackInfo ci) {
         if (BackupRoutine.isSavingFrozen()) ci.cancel();
     }

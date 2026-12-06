@@ -1,0 +1,169 @@
+package serverutils.task.backup;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+public class PlayerFileGuardTest {
+
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
+
+    private final UUID id = UUID.randomUUID();
+    private File world;
+    private File spool;
+    private PlayerFileGuard guard;
+    private final List<WorldFile> files = new ArrayList<>();
+
+    @Before
+    public void setUp() throws IOException {
+        world = temp.newFolder("world");
+        spool = temp.newFile("spool.bin");
+        Files.write(spool.toPath(), new byte[] { 7, 7, 7 });
+    }
+
+    @After
+    public void tearDown() throws IOException {
+        if (guard != null) guard.close();
+    }
+
+    @Test
+    public void isPlayerFile_OnlyDirectlyInTheWorldsPlayerdataOrStats() {
+        assertTrue(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "playerdata/" + id + ".dat")));
+        assertTrue(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "playerdata/Steve.baub")));
+        assertTrue(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "stats/" + id + ".json")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "playerdata/nested/a.dat")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "playerdata.dat")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file(BackupCandidates.OVERWORLD, "data/playerdata")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file("DIM7", "playerdata/" + id + ".dat")));
+        assertFalse(PlayerFileGuard.isPlayerFile(file(null, "playerdata/" + id + ".dat")));
+    }
+
+    @Test
+    public void onPlayerSave_CopiesThePlayersFilesByIdAndNameBeforeTheWrite() throws IOException {
+        WorldFile dat = write("playerdata/" + id + ".dat");
+        WorldFile baubles = write("playerdata/steve.baub");
+        WorldFile stats = write("stats/" + id + ".json");
+        WorldFile other = write("playerdata/Alex.baub");
+        start();
+
+        PlayerFileGuard.onPlayerSave(id, "Steve");
+        long staged = spool.length();
+        for (WorldFile file : new WorldFile[] { dat, baubles, stats, other }) {
+            Files.write(file.backing().toPath(), new byte[] { 99 });
+        }
+
+        assertSpooled(dat, original(dat));
+        assertSpooled(baubles, original(baubles));
+        assertSpooled(stats, original(stats));
+        assertEquals("staged files aren't copied again", staged, spool.length());
+        assertSpooled(other, new byte[] { 99 });
+    }
+
+    @Test
+    public void entry_WhenTheWorkerCopiedFirst_TheSaveCopiesNothing() throws IOException {
+        WorldFile dat = write("playerdata/" + id + ".dat");
+        start();
+
+        assertSpooled(dat, original(dat));
+        long length = spool.length();
+        PlayerFileGuard.onPlayerSave(id, "Steve");
+        assertEquals(length, spool.length());
+    }
+
+    @Test
+    public void entry_WhenTheFileIsMissing_ThrowsAndOthersStillCopy() throws IOException {
+        WorldFile missing = write("playerdata/" + id + ".dat");
+        WorldFile baubles = write("playerdata/Steve.baub");
+        Files.delete(missing.backing().toPath());
+        start();
+
+        PlayerFileGuard.onPlayerSave(id, "Steve");
+
+        assertThrows(IOException.class, () -> guard.entry(missing));
+        assertSpooled(baubles, original(baubles));
+    }
+
+    @Test
+    public void entry_WhenTheCopyWasRetried_PointsAtTheLastCopy() throws IOException {
+        WorldFile dat = write("playerdata/" + id + ".dat");
+        WorldFile baubles = write("playerdata/Steve.baub");
+        // Changed since it was listed: the first copy is rejected and stays behind in the spool
+        Files.write(dat.backing().toPath(), new byte[100_000]);
+        dat.listedModified = dat.backing().lastModified() - 10_000;
+        start();
+
+        assertSpooled(dat, new byte[100_000]);
+        assertEquals(3 + 2 * 100_000, spool.length());
+        assertSpooled(baubles, original(baubles));
+    }
+
+    @Test
+    public void entry_ForOtherFiles_IsNull() throws IOException {
+        start();
+        assertNull(guard.entry(file(BackupCandidates.OVERWORLD, "level.dat")));
+    }
+
+    @Test
+    public void close_StopsTheHooks() throws IOException {
+        write("playerdata/" + id + ".dat");
+        start();
+        guard.close();
+        long length = spool.length();
+        PlayerFileGuard.onPlayerSave(id, "Steve");
+        assertEquals(length, spool.length());
+    }
+
+    private void start() throws IOException {
+        guard = new PlayerFileGuard(spool, files);
+        PlayerFileGuard.activate(guard);
+    }
+
+    private WorldFile write(String path) throws IOException {
+        WorldFile file = file(BackupCandidates.OVERWORLD, path);
+        Files.createDirectories(file.backing().getParentFile().toPath());
+        Files.write(file.backing().toPath(), original(file));
+        files.add(file);
+        return file;
+    }
+
+    private WorldFile file(String dimension, String path) {
+        return dimension == null ? new WorldFile(path, new File(world, path), WorldFile.Kind.MISC)
+                : WorldFile.from(dimension, world, path);
+    }
+
+    private static byte[] original(WorldFile file) {
+        return file.relativePath().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void assertSpooled(WorldFile file, byte[] expected) throws IOException {
+        BackupRoutine.SpoolEntry entry = guard.entry(file);
+        assertNotNull(entry);
+        assertEquals(expected.length, entry.entry.getSize());
+        byte[] actual = new byte[expected.length];
+        try (RandomAccessFile input = new RandomAccessFile(spool, "r")) {
+            input.seek(entry.offset);
+            input.readFully(actual);
+        }
+        assertArrayEquals(expected, actual);
+    }
+}
