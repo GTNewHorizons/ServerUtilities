@@ -1204,6 +1204,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     public void snapshotFiles_StableModDataReadLiveAndOtherModDataFromSnapshot() throws Exception {
         options.snapshotMetaFiles = true;
         options.world = world;
+        // Covers how zone maps are read when backups include them
+        options.excludeZoneMaps = false;
 
         // Save-gated files, and everything in the folders the worker lists
         String[] stable = { "level.dat", "level.dat_old", "forcedchunks.dat", "multipart.dat", "pocketplane.dat",
@@ -1308,6 +1310,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     public void snapshotFiles_FilesReadLiveThatChange_AreReported() throws Exception {
         options.snapshotMetaFiles = true;
         options.world = world;
+        // Covers how zone maps are read when backups include them
+        options.excludeZoneMaps = false;
         // Player files are copied before every write the hooks see, so this one was written without them
         String[] reported = { "level.dat", "data/villages.dat", "betterquesting/QuestDatabase.json",
                 "playerdata/player.dat" };
@@ -1380,6 +1384,34 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         try (ZipFile zip = new ZipFile(result.destination)) {
             for (String name : written) assertArchived(zip, "written", name, name.getBytes(StandardCharsets.UTF_8));
             assertArchived(zip, "deleted", deleted, deleted.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void zoneMaps_LeftOutUnlessIncluded() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        String[] zoneMaps = { "buildcraft/zonemap/world/r0,0.nbt", "buildcraft/zonemap/DIM-1/r0,0.nbt" };
+        String[] kept = { "buildcraft/other/r0,0.nbt", "DIM7/buildcraft/zonemap/world/r0,0.nbt" };
+        for (String name : zoneMaps) writeNamed(name);
+        for (String name : kept) writeNamed(name);
+
+        for (boolean deferred : new boolean[] { false, true }) {
+            for (boolean exclude : new boolean[] { false, true }) {
+                String label = (deferred ? "deferred" : "listed") + (exclude ? ", excluded" : ", included");
+                options.useSeparateThread = deferred;
+                options.excludeZoneMaps = exclude;
+                BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+                assertNull(label, result.error);
+                try (ZipFile zip = new ZipFile(result.destination)) {
+                    for (String name : kept) assertArchived(zip, label, name, name.getBytes(StandardCharsets.UTF_8));
+                    for (String name : zoneMaps) {
+                        String entry = FileUtils.getRelativePath(new File(world, name));
+                        if (exclude) assertNull(label, zip.getEntry(entry));
+                        else assertArchived(zip, label, name, name.getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+            }
         }
     }
 

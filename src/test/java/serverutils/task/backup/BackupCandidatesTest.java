@@ -218,6 +218,21 @@ public class BackupCandidatesTest extends BackupFixtures.Tests {
     }
 
     @Test
+    public void skipDeferred_LeavesTheSkippedDirectoriesUnlisted() throws IOException {
+        write(world, "buildcraft/zonemap/world/r0,0.nbt");
+        File quests = write(world, "betterquesting/QuestDatabase.json");
+        BackupCandidates candidates = BackupCandidates
+                .scanWorld(world, backups, true, SaveGatedFiles::isDeferredDirectory);
+
+        candidates.skipDeferred((dimension, local) -> local.equals("buildcraft/zonemap"));
+
+        assertEquals(1, candidates.deferredCount());
+        assertEquals(
+                absolute(Collections.singletonList(quests)),
+                absolute(candidates.scanDeferred().stream().map(WorldFile::backing).collect(Collectors.toList())));
+    }
+
+    @Test
     public void scanDeferred_WhenDirectoryWasRemoved_SkipsAndReportsIt() throws IOException {
         File quests = write(world, "betterquesting/QuestDatabase.json");
         BackupCandidates candidates = BackupCandidates

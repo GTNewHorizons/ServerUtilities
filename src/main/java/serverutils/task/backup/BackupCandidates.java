@@ -117,6 +117,11 @@ public class BackupCandidates {
         return deferred.size();
     }
 
+    /** Drops the deferred directories {@code skip} accepts, given the same arguments as the deferral, unlisted. */
+    public void skipDeferred(BiPredicate<String, String> skip) {
+        deferred.removeIf(d -> skip.test(d.dimension, relativize(d.dimensionRoot, d.directory)));
+    }
+
     /** The deferred directories {@link #scanDeferred} found deleted. */
     public List<File> removedDirectories() {
         return removed;

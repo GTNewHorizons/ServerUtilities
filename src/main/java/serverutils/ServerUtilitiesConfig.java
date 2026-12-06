@@ -387,6 +387,12 @@ public class ServerUtilitiesConfig {
         @Config.DefaultStringList({ "tempora/**", "**/DistantHorizons.sqlite*", "opencomputers/**" })
         public String[] live_backup_files;
 
+        @Config.Comment("""
+                Include BuildCraft's zone maps (buildcraft/zonemap) in backups. They are a picture of the world that BuildCraft redraws as chunks load, \
+                so after restoring a backup without them the Zone Planner shows an area blank until its chunks load again. Large worlds have tens of thousands of these files.""")
+        @Config.DefaultBoolean(false)
+        public boolean backup_buildcraft_zone_maps;
+
         @Config.Comment("Run backup in a separated thread (recommended)")
         @Config.DefaultBoolean(true)
         public boolean use_separate_thread;

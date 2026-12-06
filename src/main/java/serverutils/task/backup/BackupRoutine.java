@@ -93,6 +93,8 @@ public class BackupRoutine {
     private static final int CHANGED_FILES_NAMED = 10;
     private static final int NOT_ARCHIVED = -1;
     private static final int UNTRIMMABLE = -1;
+    /** BuildCraft's zone maps, below the world folder: a picture of the world it redraws as chunks load. */
+    private static final String ZONE_MAPS = "buildcraft/zonemap";
     /** How long to wait for a missing file to come back, as when a mod replaces it with a delete and a rename. */
     private static final long REPLACE_WAIT_MILLIS = 10;
 
@@ -843,8 +845,22 @@ public class BackupRoutine {
                 serverFiles.add(file);
             }
         }
+        if (options.excludeZoneMaps) {
+            candidates.skipDeferred(BackupRoutine::isZoneMapFolder);
+            // Also when the scan had to list them itself, such as through a link
+            candidates.keep(f -> !isZoneMap(f));
+        }
         candidates.removeMatching(options.excludedBackupFiles, options.world.getName());
         return candidates;
+    }
+
+    private static boolean isZoneMapFolder(String dimension, String local) {
+        return BackupCandidates.OVERWORLD.equals(dimension)
+                && (local.equals(ZONE_MAPS) || local.startsWith(ZONE_MAPS + "/"));
+    }
+
+    private static boolean isZoneMap(WorldFile file) {
+        return BackupCandidates.OVERWORLD.equals(file.dimension) && file.relativePath().startsWith(ZONE_MAPS + "/");
     }
 
     /** Keeps misc files and region files with claims in them. */
@@ -1300,6 +1316,7 @@ public class BackupRoutine {
         public List<String> additionalBackupFiles;
         public List<String> excludedBackupFiles;
         public List<String> liveBackupFiles;
+        public boolean excludeZoneMaps;
         public boolean logWrites;
 
         public static Options fromConfig() {
@@ -1311,7 +1328,8 @@ public class BackupRoutine {
                     .useSeparateThread(backups.use_separate_thread)
                     .additionalBackupFiles(Arrays.asList(backups.additional_backup_files))
                     .excludedBackupFiles(Arrays.asList(backups.excluded_backup_files))
-                    .liveBackupFiles(Arrays.asList(backups.live_backup_files)).overwrite(false)
+                    .liveBackupFiles(Arrays.asList(backups.live_backup_files))
+                    .excludeZoneMaps(!backups.backup_buildcraft_zone_maps).overwrite(false)
                     .silent(backups.silent_backup).logWrites(debugging.log_backup_writes).createdAt(Instant.now())
                     .build();
         }
