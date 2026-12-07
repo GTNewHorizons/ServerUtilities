@@ -642,7 +642,7 @@ public class BackupRoutine {
                 try {
                     int chunks = archiveFile(file, entry, claims, world, spoolInput, result);
                     if (chunks != NOT_ARCHIVED) result.newFiles++;
-                    hasWorldMetadata |= isWorldMetadata(file, world);
+                    hasWorldMetadata |= isArchivedWorldMetadata(file, entry, world);
                     if (chunks > 0) {
                         regionCount++;
                         chunkCount += chunks;
@@ -867,11 +867,13 @@ public class BackupRoutine {
         return candidates;
     }
 
-    /** Whether this is the world's own level.dat or level.dat_old, which restoring requires. */
-    private static boolean isWorldMetadata(WorldFile file, Path world) {
+    /** Whether this was the world's own level.dat or level.dat_old, archived non-empty as restoring requires. */
+    private boolean isArchivedWorldMetadata(WorldFile file, String entry, Path world) {
         if (!file.backing().getName().startsWith("level.dat")) return false;
         Path path = file.backing().toPath().toAbsolutePath().normalize();
-        return path.equals(world.resolve("level.dat")) || path.equals(world.resolve("level.dat_old"));
+        if (!path.equals(world.resolve("level.dat")) && !path.equals(world.resolve("level.dat_old"))) return false;
+        SpoolEntry captured = snapshot.get(entry);
+        return (captured != null ? captured.entry.getSize() : file.backing().length()) > 0;
     }
 
     private static boolean isZoneMapFolder(String dimension, String local) {

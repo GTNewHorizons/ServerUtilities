@@ -809,6 +809,30 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     }
 
     @Test
+    public void save_WhenLevelDatIsDeletedAndLevelDatOldIsEmpty_FailsWithoutPublishing() throws IOException {
+        File level = new File(world, "level.dat") {
+
+            @Override
+            public long lastModified() {
+                long lastModified = super.lastModified();
+                FileUtils.delete(this);
+                return lastModified;
+            }
+        };
+        File old = new File(world, "level.dat_old");
+        Files.write(old.toPath(), new byte[0]);
+        Instant lastSuccess = BackupRoutine.getLastSuccessTime();
+        mockCandidates(level, old);
+
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNotNull("Restoring skips an empty level.dat_old", result.error);
+        assertTrue(result.destination == null || !result.destination.exists());
+        assertNoTempFolders(null);
+        assertEquals(lastSuccess, BackupRoutine.getLastSuccessTime());
+    }
+
+    @Test
     public void save_WhenLevelDatIsDeletedButLevelDatOldIsBackedUp_Succeeds() throws IOException {
         File level = new File(world, "level.dat") {
 
