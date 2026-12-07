@@ -3,6 +3,8 @@ package serverutils.task.backup;
 import java.io.File;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 import javax.annotation.Nullable;
 
@@ -42,6 +44,22 @@ public class BackupResult {
 
         public int newFiles;
         public int unmodifiedFiles;
+
+        /**
+         * Entries written during the backup before it copied them, so their copies may be inconsistent: files read
+         * live, and player files written without the hooks.
+         */
+        public final List<String> changedFiles = new ArrayList<>();
+        /** Entries from live_backup_files that something wrote during the backup. */
+        public final List<String> liveFilesChanged = new ArrayList<>();
+        /** Files listed for the backup but deleted before they could be copied, so it doesn't have them. */
+        public final List<String> deletedFiles = new ArrayList<>();
+        /**
+         * Entries copied up front that something wrote or deleted during the backup, which has their earlier copies.
+         */
+        public final List<String> writtenFiles = new ArrayList<>();
+        /** Player files the backup copied right before something wrote them. */
+        public int playerFilesCopiedBeforeWrite;
 
         public Throwable error;
 

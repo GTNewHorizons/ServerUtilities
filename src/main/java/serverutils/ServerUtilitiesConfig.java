@@ -164,6 +164,12 @@ public class ServerUtilitiesConfig {
         @Config.Comment("Print a message in console every time a chunk is forced or unforced. Recommended to be off, because spam.")
         @Config.DefaultBoolean(false)
         public boolean log_chunkloading;
+
+        @Config.Comment("""
+                Log which files a backup copied up front were written while it ran, and where each write it copied first or held back came from. \
+                For finding mods that write world files outside world saves. Without this, the list of files goes to the debug log (fml-server-latest.log) only.""")
+        @Config.DefaultBoolean(false)
+        public boolean log_backup_writes;
     }
 
     public static class AutoShutdown {
@@ -371,6 +377,21 @@ public class ServerUtilitiesConfig {
         @Config.Comment("List of non-region paths to exclude when creating backups - those have priority over additional paths! Region files (.mca) are not excluded. Exclusions do not affect restoring backups. Use / as directory separator! Use * as wildcard, and $WORLDNAME for the save name. If specifying a folder, the path should end with \"/**\" to match all subfolders and files.")
         @Config.DefaultStringList({})
         public String[] excluded_backup_files;
+
+        @Config.Comment("""
+                World files the backup reads while it writes the archive, instead of copying them up front while world saving is paused. \
+                Meant for files that mods write all the time, such as SQLite databases, which no file copy captures consistently, and for files too large to copy up front. \
+                Their copies in a backup may be inconsistent; the log lists the ones that changed during the backup. Excluding them (excluded_backup_files) is safer for data that can be regenerated. \
+                OpenComputers is here by default: Lua programs write its drives at any time, and copying their many small files up front pauses large servers for seconds. \
+                Paths are relative to the world folder. Use / as directory separator and * as wildcard; end a folder with "/**" to match everything in it.""")
+        @Config.DefaultStringList({ "tempora/**", "**/DistantHorizons.sqlite*", "opencomputers/**" })
+        public String[] live_backup_files;
+
+        @Config.Comment("""
+                Include BuildCraft's zone maps (buildcraft/zonemap) in backups. They are a picture of the world that BuildCraft redraws as chunks load, \
+                so after restoring a backup without them the Zone Planner shows an area blank until its chunks load again. Large worlds have tens of thousands of these files.""")
+        @Config.DefaultBoolean(false)
+        public boolean backup_buildcraft_zone_maps;
 
         @Config.Comment("Run backup in a separated thread (recommended)")
         @Config.DefaultBoolean(true)

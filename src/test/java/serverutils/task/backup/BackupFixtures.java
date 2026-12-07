@@ -61,6 +61,8 @@ public final class BackupFixtures {
         ServerUtilitiesConfig.backups.backup_folder_path = "build/test-backups";
         ServerUtilitiesConfig.backups.additional_backup_files = new String[0];
         ServerUtilitiesConfig.backups.excluded_backup_files = new String[0];
+        ServerUtilitiesConfig.backups.live_backup_files = new String[] { "tempora/**", "**/DistantHorizons.sqlite*",
+                "opencomputers/**" };
         ServerUtilitiesConfig.backups.backups_to_keep = 12;
         ServerUtilitiesConfig.backups.retention_policy = new String[0];
         ServerUtilitiesConfig.backups.max_folder_size = 0;
@@ -193,7 +195,9 @@ public final class BackupFixtures {
             BackupCandidates candidates = mock(BackupCandidates.class);
 
             candidatesMock = mockStatic(BackupCandidates.class);
-            candidatesMock.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean()))
+            candidatesMock.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any()))
+                    .thenReturn(candidates);
+            candidatesMock.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any(), any()))
                     .thenReturn(candidates);
 
             List<WorldFile> worldFiles = Arrays.stream(files)

@@ -14,6 +14,23 @@ public enum Mixins implements IMixins {
     BACKUP_SHUTDOWN(new MixinBuilder()
             .setPhase(Phase.EARLY)
             .addCommonMixins("minecraft.MixinMinecraftServer_BackupShutdown")),
+    BACKUP_SAVE_FREEZE(new MixinBuilder("Keeps mods from saving world data directly while a backup has saving suspended")
+            .setPhase(Phase.EARLY)
+            .addCommonMixins("minecraft.MixinMapStorage_BackupFreeze")),
+    BACKUP_AFTER_AUTOSAVE(new MixinBuilder("Starts scheduled backups right after an autosave instead of saving the worlds again")
+            .setPhase(Phase.EARLY)
+            .addCommonMixins("minecraft.MixinMinecraftServer_BackupAfterAutosave")),
+    BACKUP_DEFER_UNLOAD(new MixinBuilder("Holds dimension unloads until a running backup ends, since unloading then skips the save")
+            .setPhase(Phase.EARLY)
+            .addCommonMixins("forge.MixinDimensionManager_BackupDeferUnload")),
+    BACKUP_PLAYER_FILES(new MixinBuilder("Copies a player's files for a running backup before they are saved")
+            .setPhase(Phase.EARLY).addCommonMixins(
+                    "minecraft.MixinSaveHandler_BackupPlayerFiles",
+                    "minecraft.MixinServerConfigurationManager_BackupPlayerFiles")),
+    BACKUP_NEI_PLAYER_FILES(new MixinBuilder("Copies a player's NEI file for a running backup before NEI saves it")
+            .setPhase(Phase.LATE)
+            .addRequiredMod(TargetedMod.NEI)
+            .addCommonMixins("nei.MixinPlayerSave_BackupPlayerFiles")),
     COMMAND_PERMISSIONS(new MixinBuilder()
             .setPhase(Phase.EARLY)
             .setApplyIf(() -> ranks.enabled && ranks.command_permissions)
