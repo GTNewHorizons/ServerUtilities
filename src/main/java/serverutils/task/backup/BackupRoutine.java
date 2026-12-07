@@ -609,6 +609,7 @@ public class BackupRoutine {
 
         int regionCount = 0;
         int chunkCount = 0;
+        boolean hasWorldMetadata = false;
 
         List<String> changed = result.changedFiles;
         List<String> liveChanged = result.liveFilesChanged;
@@ -641,6 +642,7 @@ public class BackupRoutine {
                 try {
                     int chunks = archiveFile(file, entry, claims, world, spoolInput, result);
                     if (chunks != NOT_ARCHIVED) result.newFiles++;
+                    hasWorldMetadata |= isWorldMetadata(file, world);
                     if (chunks > 0) {
                         regionCount++;
                         chunkCount += chunks;
@@ -678,6 +680,10 @@ public class BackupRoutine {
                     "{} files from live_backup_files changed during the backup, so their copies in it may be inconsistent. Use excluded_backup_files to leave them out: {}",
                     liveChanged.size(),
                     nameSome(liveChanged));
+        }
+        if (!hasWorldMetadata) {
+            // Restoring needs one of them, so publishing the archive would only pass off an unusable backup
+            throw new IOException("Neither level.dat nor level.dat_old could be backed up from " + options.world);
         }
 
         try {
@@ -859,6 +865,13 @@ public class BackupRoutine {
         }
         candidates.removeMatching(options.excludedBackupFiles, options.world.getName());
         return candidates;
+    }
+
+    /** Whether this is the world's own level.dat or level.dat_old, which restoring requires. */
+    private static boolean isWorldMetadata(WorldFile file, Path world) {
+        if (!file.backing().getName().startsWith("level.dat")) return false;
+        Path path = file.backing().toPath().toAbsolutePath().normalize();
+        return path.equals(world.resolve("level.dat")) || path.equals(world.resolve("level.dat_old"));
     }
 
     private static boolean isZoneMapFolder(String dimension, String local) {

@@ -38,6 +38,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -627,6 +628,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         List<Long> scanThreads = new ArrayList<>();
         BackupCandidates candidateMock = mock(BackupCandidates.class);
         doAnswer(call -> scanThreads.add(Thread.currentThread().getId())).when(candidateMock).addFile(any());
+        when(candidateMock.getFiles())
+                .thenReturn(Collections.singletonList(WorldFile.from(BackupCandidates.OVERWORLD, world, levelDat())));
 
         ExecutorService otherThread = Executors.newSingleThreadExecutor();
         BackupResult.Save result;
@@ -758,7 +761,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
 
     @Test
     public void snapshotFiles_WhenFileIsDeleted_LeavesItOutAndReportsIt() throws IOException {
-        File deleted = new File(world, "level.dat") {
+        File deleted = new File(world, "deleted.dat") {
 
             @Override
             public long lastModified() {
@@ -768,20 +771,76 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
             }
         };
 
-        mockCandidates(deleted);
+        Files.write(deleted.toPath(), new byte[] { 1 });
+        mockCandidates(deleted, levelDat());
         BackupResult.Save result = routine.save();
 
         assertNull(result.error);
         assertEquals(Collections.singletonList(FileUtils.getRelativePath(deleted)), result.deletedFiles);
         assertNoTempFolders(null);
         assertFalse(BackupRoutine.isWorldSavingSuspended());
-        verify(compressor, times(0)).addFileToArchive(any(), any());
+        verify(compressor, times(0)).addFileToArchive(any(), eq(FileUtils.getRelativePath(deleted)));
+        verify(compressor, times(0)).addStreamToArchive(
+                any(),
+                argThat(entry -> entry.getName().equals(FileUtils.getRelativePath(deleted))));
+    }
+
+    @Test
+    public void save_WhenLevelDatIsDeletedWithoutLevelDatOld_FailsWithoutPublishing() throws IOException {
+        File level = new File(world, "level.dat") {
+
+            @Override
+            public long lastModified() {
+                long lastModified = super.lastModified();
+                FileUtils.delete(this);
+                return lastModified;
+            }
+        };
+        Instant lastSuccess = BackupRoutine.getLastSuccessTime();
+        mockCandidates(level);
+
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNotNull("A backup without level.dat or level.dat_old can't be restored", result.error);
+        assertTrue(result.destination == null || !result.destination.exists());
+        assertNoTempFolders(null);
+        assertEquals(lastSuccess, BackupRoutine.getLastSuccessTime());
+        assertFalse(BackupRoutine.isWorldSavingSuspended());
+    }
+
+    @Test
+    public void save_WhenLevelDatIsDeletedButLevelDatOldIsBackedUp_Succeeds() throws IOException {
+        File level = new File(world, "level.dat") {
+
+            @Override
+            public long lastModified() {
+                long lastModified = super.lastModified();
+                FileUtils.delete(this);
+                return lastModified;
+            }
+        };
+        File old = new File(world, "level.dat_old");
+        Files.write(old.toPath(), new byte[] { 2 });
+        mockCandidates(level, old);
+
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.singletonList(FileUtils.getRelativePath(level)), result.deletedFiles);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            assertNull(zip.getEntry(FileUtils.getRelativePath(level)));
+            assertArchived(zip, "level.dat_old", "level.dat_old", new byte[] { 2 });
+        }
+    }
+
+    private File levelDat() {
+        return new File(world, "level.dat");
     }
 
     @Test
     public void snapshotFiles_WhenDeletedBeforeARetriedCopy_LaterFilesKeepTheirContents() throws Exception {
         options.snapshotMetaFiles = true;
-        File retried = new File(world, "level.dat") {
+        File retried = new File(world, "retried.dat") {
 
             private int copies;
 
@@ -800,7 +859,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         FileUtils.ensureExists(later.getParentFile());
         Files.write(later.toPath(), new byte[] { 5, 6, 7 });
 
-        BackupCandidates candidates = mockCandidates(retried, later);
+        BackupCandidates candidates = mockCandidates(retried, later, levelDat());
         WorldFile first = candidates.getFiles().get(0);
         first.listedModified = Files.getLastModifiedTime(retried.toPath()).toMillis() - 10_000;
 
@@ -1565,7 +1624,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         byte[] expected = new byte[4097];
         new Random(23).nextBytes(expected);
         Files.write(payload.toPath(), new byte[] { expected[0] });
-        mockCandidates(payload);
+        mockCandidates(payload, levelDat());
 
         // NTFS can still report the original one-byte size until this writer closes
         BackupResult.Save result;
