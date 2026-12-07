@@ -18,9 +18,15 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -35,6 +41,11 @@ public class PlayerFileGuardTest {
     private File spool;
     private PlayerFileGuard guard;
     private final List<WorldFile> files = new ArrayList<>();
+
+    @BeforeClass
+    public static void beforeAll() {
+        BackupFixtures.setupDefaultOptions();
+    }
 
     @Before
     public void setUp() throws IOException {
@@ -153,13 +164,13 @@ public class PlayerFileGuardTest {
     public void entry_WhenTheCopyWasRetried_PointsAtTheLastCopy() throws IOException {
         WorldFile dat = write("playerdata/" + id + ".dat");
         WorldFile baubles = write("playerdata/Steve.baub");
-        // Changed since it was listed: the first copy is rejected and stays behind in the spool
+        // Changed since it was listed: the first copy is rejected before it reaches the spool
         Files.write(dat.backing().toPath(), new byte[100_000]);
         dat.listedModified = dat.backing().lastModified() - 10_000;
         start();
 
         assertSpooled(dat, new byte[100_000]);
-        assertEquals(3 + 2 * 100_000, spool.length());
+        assertEquals(3 + 100_000, spool.length());
         assertSpooled(baubles, original(baubles));
     }
 
@@ -179,6 +190,55 @@ public class PlayerFileGuardTest {
         // A save that found the guard just before it closed
         guard.stagePlayer(id, "Steve");
         assertEquals(length, spool.length());
+    }
+
+    @Test
+    public void entry_WhileReadingSlowly_DoesNotHoldUpOtherPlayersSaves() throws Exception {
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        UUID slowId = UUID.randomUUID();
+        String slowPath = "playerdata/" + slowId + ".dat";
+        File slowBacking = new File(world, slowPath) {
+
+            @Override
+            public Path toPath() {
+                for (StackTraceElement frame : new Throwable().getStackTrace()) {
+                    if (!frame.getMethodName().equals("copySnapshotFile")) continue;
+                    reading.countDown();
+                    try {
+                        release.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    break;
+                }
+                return super.toPath();
+            }
+        };
+        Files.createDirectories(slowBacking.getParentFile().toPath());
+        Files.write(slowBacking.toPath(), new byte[] { 1 });
+        WorldFile slow = new WorldFile(BackupCandidates.OVERWORLD, slowPath, slowBacking, WorldFile.Kind.MISC);
+        files.add(slow);
+        WorldFile dat = write("playerdata/" + id + ".dat");
+        start();
+
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        ExecutorService server = Executors.newSingleThreadExecutor();
+        try {
+            Future<BackupRoutine.SpoolEntry> archived = worker.submit(() -> guard.entry(slow));
+            assertTrue(reading.await(5, TimeUnit.SECONDS));
+
+            server.submit(() -> PlayerFileGuard.onPlayerSave(id, "Steve")).get(5, TimeUnit.SECONDS);
+            release.countDown();
+
+            assertNotNull(archived.get(5, TimeUnit.SECONDS));
+            assertSpooled(dat, original(dat));
+            assertSpooled(slow, new byte[] { 1 });
+        } finally {
+            release.countDown();
+            worker.shutdownNow();
+            server.shutdownNow();
+        }
     }
 
     private void start() throws IOException {

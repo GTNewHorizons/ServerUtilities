@@ -1,6 +1,7 @@
 package serverutils.task.backup;
 
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -56,7 +57,8 @@ public final class PlayerFileGuard {
     private final Object appendLock = new Object();
     private final FileChannel channel;
     private final OutputStream output;
-    private final byte[] buffer = new byte[64 * 1024];
+    /** Reads run on the server thread and the backup worker at once, so each has its own buffer. */
+    private final ThreadLocal<byte[]> readBuffer = ThreadLocal.withInitial(() -> new byte[16 * 1024]);
     private volatile boolean closed;
     private final boolean logWrites;
     private final AtomicInteger copiedBeforeWrite = new AtomicInteger();
@@ -74,7 +76,7 @@ public final class PlayerFileGuard {
         }
         channel = FileChannel.open(spool.toPath(), StandardOpenOption.WRITE);
         channel.position(channel.size());
-        output = new BufferedOutputStream(Channels.newOutputStream(channel), buffer.length);
+        output = new BufferedOutputStream(Channels.newOutputStream(channel), 64 * 1024);
     }
 
     /**
@@ -194,21 +196,33 @@ public final class PlayerFileGuard {
         }
     }
 
+    /**
+     * Copies the file into the spool. Called holding the file's slot, which keeps the hooks from letting it be saved
+     * meanwhile, so it is read without the spool's lock: a slow read must not hold up the saves of other players.
+     */
     private BackupRoutine.SpoolEntry append(WorldFile file) throws IOException {
+        if (closed) throw new IOException("The backup has ended");
+        ZipEntry captured = new ZipEntry(FileUtils.getRelativePath(file.backing()));
+        Copy copy = new Copy();
+        BackupRoutine.captureFile(file, captured, copy, readBuffer.get());
+        // A copy rejected for a change during the read sits in front of the accepted one
+        int size = (int) captured.getSize();
         synchronized (appendLock) {
             if (closed) throw new IOException("The backup has ended");
-            ZipEntry captured = new ZipEntry(FileUtils.getRelativePath(file.backing()));
-            try {
-                BackupRoutine.captureFile(file, captured, output, buffer);
-            } finally {
-                // A failed copy leaves bytes behind, so the end is wherever the channel is now
-                output.flush();
-            }
-            return new BackupRoutine.SpoolEntry(captured, channel.position() - captured.getSize());
+            output.write(copy.bytes(), copy.size() - size, size);
+            output.flush();
+            return new BackupRoutine.SpoolEntry(captured, channel.position() - size);
         }
     }
 
-    /** Stops the hooks and closes the spool; a copy in progress finishes first. */
+    private static final class Copy extends ByteArrayOutputStream {
+
+        byte[] bytes() {
+            return buf;
+        }
+    }
+
+    /** Stops the hooks and closes the spool; an append in progress finishes first. */
     void close() throws IOException {
         if (active == this) active = null;
         synchronized (appendLock) {
