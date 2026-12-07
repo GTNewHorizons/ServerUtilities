@@ -62,7 +62,7 @@ public class BackupTaskTest extends BackupFixtures.Tests {
     /** Runs the task, then the autosave it waits for. */
     private void runScheduled() {
         task.execute(universe);
-        BackupTask.onAutosave();
+        BackupTask.onAutosave(server);
     }
 
     private static void setTime(Instant now) {
@@ -106,6 +106,19 @@ public class BackupTaskTest extends BackupFixtures.Tests {
         BackupFixtures.setStatic(BackupRoutine.class, "lastSuccessfulBackup", Instant.now().plusSeconds(60));
 
         runScheduled();
+        coordinator.verify(() -> BackupCoordinator.startBackup(any()), never());
+    }
+
+    @Test
+    public void onAutosave_whenRequiresPlayer_andAManualBackupCoveredTheActivity_ShouldSkip()
+            throws ReflectiveOperationException {
+        ServerUtilitiesConfig.backups.need_online_players = true;
+        BackupTask.newPlayerActivity();
+        task.execute(universe);
+        // A manual backup ran while the scheduled one waited for the autosave
+        BackupFixtures.setStatic(BackupRoutine.class, "lastSuccessfulBackup", Instant.now().plusSeconds(60));
+
+        BackupTask.onAutosave(server);
         coordinator.verify(() -> BackupCoordinator.startBackup(any()), never());
     }
 
@@ -198,11 +211,11 @@ public class BackupTaskTest extends BackupFixtures.Tests {
         task.execute(universe);
         coordinator.verify(() -> BackupCoordinator.startBackup(any()), never());
 
-        BackupTask.onAutosave();
+        BackupTask.onAutosave(server);
         coordinator.verify(() -> BackupCoordinator.startBackup(any()), times(1));
         Assert.assertTrue(started.get(0).isAfterAutosave());
 
-        BackupTask.onAutosave();
+        BackupTask.onAutosave(server);
         coordinator.verify(() -> BackupCoordinator.startBackup(any()), times(1));
     }
 
@@ -217,7 +230,7 @@ public class BackupTaskTest extends BackupFixtures.Tests {
 
         when(server.getTickCounter()).thenReturn(1001);
         BackupTask.tick(server);
-        BackupTask.onAutosave();
+        BackupTask.onAutosave(server);
         coordinator.verify(() -> BackupCoordinator.startBackup(any()), times(1));
         Assert.assertFalse(started.get(0).isAfterAutosave());
     }
@@ -249,7 +262,7 @@ public class BackupTaskTest extends BackupFixtures.Tests {
         task.execute(universe);
         BackupTask.pauseBackups();
 
-        BackupTask.onAutosave();
+        BackupTask.onAutosave(server);
 
         coordinator.verify(() -> BackupCoordinator.startBackup(any()), never());
     }
@@ -259,7 +272,7 @@ public class BackupTaskTest extends BackupFixtures.Tests {
         task.execute(universe);
         BackupTask.cancelWaiting();
 
-        BackupTask.onAutosave();
+        BackupTask.onAutosave(server);
 
         coordinator.verify(() -> BackupCoordinator.startBackup(any()), never());
     }

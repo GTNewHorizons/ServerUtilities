@@ -38,19 +38,8 @@ public class BackupTask extends Task {
 
     @Override
     public void execute(Universe universe) {
-        if (!backups.enable_backups) return;
-
-        if (isPaused()) {
-            ServerUtilities.LOGGER.debug("Backup skipped, because it's currently paused.");
-            return;
-        }
-
         MinecraftServer server = universe.server;
-        if (hasOnlinePlayers(server)) lastPlayerActivity = Instant.now();
-
-        if (backups.need_online_players && !lastPlayerActivity.isAfter(BackupRoutine.getLastSuccessTime())) {
-            return;
-        }
+        if (!isDue(server)) return;
 
         // The backup already waiting covers this run. Replacing it would push back its fallback start every time.
         if (waiting != null) return;
@@ -66,11 +55,28 @@ public class BackupTask extends Task {
         }
     }
 
+    /**
+     * Whether a scheduled backup should run now. Checked again when a waiting backup starts, since a manual backup
+     * meanwhile may already have covered the players' activity.
+     */
+    private static boolean isDue(MinecraftServer server) {
+        if (!backups.enable_backups) return false;
+
+        if (isPaused()) {
+            ServerUtilities.LOGGER.debug("Backup skipped, because it's currently paused.");
+            return false;
+        }
+
+        if (hasOnlinePlayers(server)) lastPlayerActivity = Instant.now();
+        return !backups.need_online_players || lastPlayerActivity.isAfter(BackupRoutine.getLastSuccessTime());
+    }
+
     /** Called on the server thread right after the autosave has saved the players and worlds. */
-    public static void onAutosave() {
+    public static void onAutosave(MinecraftServer server) {
         BackupRoutine routine = waiting;
         if (routine == null) return;
         waiting = null;
+        if (!isDue(server)) return;
         routine.startAfterAutosave();
         start(routine);
     }
@@ -80,6 +86,7 @@ public class BackupTask extends Task {
         BackupRoutine routine = waiting;
         if (routine == null || server.getTickCounter() - waitingSince <= waitTicks) return;
         waiting = null;
+        if (!isDue(server)) return;
         ServerUtilities.LOGGER.info("No autosave within {} ticks, starting the scheduled backup without it", waitTicks);
         start(routine);
     }
@@ -115,7 +122,7 @@ public class BackupTask extends Task {
         lastPlayerActivity = Instant.now();
     }
 
-    private boolean hasOnlinePlayers(MinecraftServer server) {
+    private static boolean hasOnlinePlayers(MinecraftServer server) {
         return !server.getConfigurationManager().playerEntityList.isEmpty();
     }
 

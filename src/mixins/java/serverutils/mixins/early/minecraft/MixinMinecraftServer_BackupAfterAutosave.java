@@ -25,6 +25,6 @@ public abstract class MixinMinecraftServer_BackupAfterAutosave {
                     target = "Lnet/minecraft/server/MinecraftServer;saveAllWorlds(Z)V",
                     shift = At.Shift.AFTER))
     private void serverutilities$backupAfterAutosave(CallbackInfo ci) {
-        if (!worldIsBeingDeleted) BackupTask.onAutosave();
+        if (!worldIsBeingDeleted) BackupTask.onAutosave((MinecraftServer) (Object) this);
     }
 }
