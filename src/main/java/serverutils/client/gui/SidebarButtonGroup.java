@@ -10,6 +10,7 @@ public class SidebarButtonGroup implements Comparable<SidebarButtonGroup> {
     private final ResourceLocation id;
     private final int y;
     private final List<SidebarButton> buttons;
+    private boolean keepWhenEmpty;
 
     public SidebarButtonGroup(ResourceLocation _id, int _y) {
         id = _id;
@@ -27,6 +28,15 @@ public class SidebarButtonGroup implements Comparable<SidebarButtonGroup> {
 
     public List<SidebarButton> getButtons() {
         return buttons;
+    }
+
+    /** True when the player moved buttons out of this group, so its column stays as an empty drop target. */
+    public boolean isKeepWhenEmpty() {
+        return keepWhenEmpty;
+    }
+
+    public void setKeepWhenEmpty(boolean value) {
+        keepWhenEmpty = value;
     }
 
     @Override
