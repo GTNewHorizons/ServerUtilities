@@ -38,6 +38,7 @@ public class SidebarButton implements Comparable<SidebarButton> {
     private int x = 0;
     private boolean defaultConfig = true;
     private boolean configValue = true;
+    private int priority = 0;
     private final List<String> clickEvents = new ArrayList<>();
     private final List<String> shiftClickEvents = new ArrayList<>();
     private final boolean loadingScreen;
@@ -203,6 +204,14 @@ public class SidebarButton implements Comparable<SidebarButton> {
 
     public void setTooltipHandler(Consumer<List<String>> text) {
         tooltipHandler = text;
+    }
+
+    public int getPriority() {
+        return priority;
+    }
+
+    public void setPriority(int value) {
+        priority = value;
     }
 
     @Override

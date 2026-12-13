@@ -122,11 +122,10 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
                                     JsonElement e = sidebarButtonConfig.get(button.id.getResourceDomain());
 
                                     if (e.isJsonObject() && e.getAsJsonObject().has(button.id.getResourcePath())) {
-                                        button.setConfig(
-                                                e.getAsJsonObject().get(button.id.getResourcePath()).getAsBoolean());
+                                        applyButtonConfig(button, e.getAsJsonObject().get(button.id.getResourcePath()));
                                     }
                                 } else if (sidebarButtonConfig.has(button.id.toString())) {
-                                    button.setConfig(sidebarButtonConfig.get(button.id.toString()).getAsBoolean());
+                                    applyButtonConfig(button, sidebarButtonConfig.get(button.id.toString()));
                                 }
                             }
                         }
@@ -157,6 +156,17 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
         saveConfig();
     }
 
+    private static void applyButtonConfig(SidebarButton button, JsonElement e) {
+        if (!e.isJsonObject()) {
+            button.setConfig(e.getAsBoolean());
+            return;
+        }
+
+        JsonObject o = e.getAsJsonObject();
+        if (o.has("enabled")) button.setConfig(o.get("enabled").getAsBoolean());
+        if (o.has("priority")) button.setPriority(o.get("priority").getAsInt());
+    }
+
     public void saveConfig() {
         JsonObject o = new JsonObject();
 
@@ -169,7 +179,14 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
                     o.add(button.id.getResourceDomain(), o1);
                 }
 
-                o1.addProperty(button.id.getResourcePath(), button.getConfig());
+                if (button.getPriority() > 0) {
+                    JsonObject o3 = new JsonObject();
+                    o3.addProperty("enabled", button.getConfig());
+                    o3.addProperty("priority", button.getPriority());
+                    o1.add(button.id.getResourcePath(), o3);
+                } else {
+                    o1.addProperty(button.id.getResourcePath(), button.getConfig());
+                }
             }
         }
         JsonObject o2 = o.getAsJsonObject(POSITION);
