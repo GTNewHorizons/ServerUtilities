@@ -1,5 +1,6 @@
 package serverutils.client.gui;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.client.resources.I18n;
@@ -22,22 +23,42 @@ public class GuiSidebarButtonConfig extends GuiButtonListBase {
     private static final Color4I COLOR_ENABLED = Color4I.rgba(0x5547BF41);
     private static final Color4I COLOR_UNAVAILABLE = Color4I.rgba(0x550094FF);
     private static final Color4I COLOR_DISABLED = Color4I.rgba(0x55BC4242);
+    private static final int ARROWS_WIDTH = 11;
 
     private static class ButtonConfigSidebarButton extends SimpleTextButton {
 
         private final SidebarButton sidebarButton;
+        private final boolean canMoveUp, canMoveDown;
         private String tooltip = "";
 
-        public ButtonConfigSidebarButton(Panel panel, SidebarButton s) {
+        public ButtonConfigSidebarButton(Panel panel, SidebarButton s, boolean up, boolean down) {
             super(panel, I18n.format(s.getLangKey()), s.getIcon());
             sidebarButton = s;
+            canMoveUp = up;
+            canMoveDown = down;
+            setWidth(width + ARROWS_WIDTH);
             if (!LanguageRegistry.instance().getStringLocalization(s.getTooltipLangKey()).isEmpty()) {
                 tooltip = I18n.format(s.getTooltipLangKey());
             }
         }
 
+        private int getArrowUnderMouse() {
+            if (getMouseX() < getX() + width - ARROWS_WIDTH) return 0;
+            if (getMouseY() < getY() + height / 2) return canMoveUp ? -1 : 0;
+            return canMoveDown ? 1 : 0;
+        }
+
         @Override
         public void addMouseOverText(List<String> list) {
+            int arrow = getArrowUnderMouse();
+            if (arrow != 0) {
+                list.add(
+                        StatCollector.translateToLocal(
+                                arrow < 0 ? "serverutilities.sidebar_button.move_up"
+                                        : "serverutilities.sidebar_button.move_down"));
+                return;
+            }
+
             list.add(
                     sidebarButton.getConfig() ? I18n.format("addServer.resourcePack.enabled")
                             : I18n.format("addServer.resourcePack.disabled"));
@@ -55,14 +76,57 @@ public class GuiSidebarButtonConfig extends GuiButtonListBase {
         }
 
         @Override
+        public void draw(Theme theme, int x, int y, int w, int h) {
+            super.draw(theme, x, y, w, h);
+
+            if (canMoveUp) GuiIcons.UP.draw(x + w - ARROWS_WIDTH, y + 1, 9, 9);
+            if (canMoveDown) GuiIcons.DOWN.draw(x + w - ARROWS_WIDTH, y + h - 10, 9, 9);
+        }
+
+        @Override
         public void onClicked(MouseButton button) {
             GuiHelper.playClickSound();
 
-            if (isCtrlKeyDown()) {
+            int arrow = getArrowUnderMouse();
+
+            if (arrow != 0) {
+                SidebarButtonManager.INSTANCE.moveButton(sidebarButton, arrow);
+            } else if (isCtrlKeyDown()) {
                 sidebarButton.onClicked(isShiftKeyDown());
+                return;
             } else {
                 sidebarButton.setConfig(!sidebarButton.getConfig());
             }
+
+            parent.refreshWidgets();
+        }
+    }
+
+    private static class ButtonResetOrder extends SimpleTextButton {
+
+        public ButtonResetOrder(Panel panel) {
+            super(
+                    panel,
+                    StatCollector.translateToLocal("serverutilities.sidebar_button.reset_order"),
+                    GuiIcons.REFRESH);
+        }
+
+        @Override
+        public void addMouseOverText(List<String> list) {
+            list.add(StatCollector.translateToLocal("serverutilities.sidebar_button.reset_order.tooltip"));
+        }
+
+        @Override
+        public void drawBackground(Theme theme, int x, int y, int w, int h) {
+            super.drawBackground(theme, x, y, w, h);
+            COLOR_ENABLED.draw(x, y, w, h);
+        }
+
+        @Override
+        public void onClicked(MouseButton button) {
+            GuiHelper.playClickSound();
+            SidebarButtonManager.INSTANCE.resetOrder();
+            parent.refreshWidgets();
         }
     }
 
@@ -100,13 +164,26 @@ public class GuiSidebarButtonConfig extends GuiButtonListBase {
         if (ServerUtilitiesClientConfig.sidebar_buttons == EnumSidebarLocation.UNLOCKED) {
             panel.add(new ButtonResetSidebar(panel));
         }
-        for (SidebarButtonGroup group : SidebarButtonManager.INSTANCE.groups) {
-            for (SidebarButton button : group.getButtons()) {
-                if (!button.isVisible()) continue;
-                panel.add(new ButtonConfigSidebarButton(panel, button));
+        panel.add(new ButtonResetOrder(panel));
+
+        // Buttons shown on the sidebar first, in their real order. A button can only move within its own line.
+        List<SidebarButton> shown = new ArrayList<>();
+        for (List<SidebarButton> line : SidebarButtonManager.INSTANCE
+                .getButtonLines(ServerUtilitiesClientConfig.sidebar_placement)) {
+            for (int i = 0; i < line.size(); i++) {
+                panel.add(new ButtonConfigSidebarButton(panel, line.get(i), i > 0, i < line.size() - 1));
             }
+            shown.addAll(line);
         }
 
+        // Then the turned-off ones, which take no slot and so can't be moved
+        for (SidebarButtonGroup group : SidebarButtonManager.INSTANCE.groups) {
+            for (SidebarButton button : group.getButtons()) {
+                if (button.isVisible() && !shown.contains(button)) {
+                    panel.add(new ButtonConfigSidebarButton(panel, button, false, false));
+                }
+            }
+        }
     }
 
     @Override

@@ -3,9 +3,12 @@ package serverutils.client.gui;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.IResource;
@@ -18,7 +21,9 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import serverutils.ServerUtilitiesConfig;
+import serverutils.client.EnumPlacement;
 import serverutils.client.ServerUtilitiesClient;
+import serverutils.client.ServerUtilitiesClientConfig;
 import serverutils.events.SidebarButtonCreatedEvent;
 import serverutils.lib.io.DataReader;
 import serverutils.lib.util.JsonUtils;
@@ -167,6 +172,58 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
         JsonObject o = e.getAsJsonObject();
         if (o.has("enabled")) button.setConfig(o.get("enabled").getAsBoolean());
         if (o.has("priority")) button.setPriority(MathHelper.clamp_int(o.get("priority").getAsInt(), 0, MAX_PRIORITY));
+    }
+
+    /**
+     * Visible buttons split into lines: one per group when grouped, otherwise a single line. A button with a priority
+     * is moved to that exact slot of its line (1 = first), the rest fill the free slots in their default order.
+     */
+    public List<List<SidebarButton>> getButtonLines(EnumPlacement placement) {
+        List<List<SidebarButton>> lines = new ArrayList<>();
+
+        for (SidebarButtonGroup group : groups) {
+            if (lines.isEmpty() || placement == EnumPlacement.GROUPED) lines.add(new ArrayList<>());
+            for (SidebarButton button : group.getButtons()) {
+                if (button.isActuallyVisible()) lines.get(lines.size() - 1).add(button);
+            }
+        }
+
+        for (List<SidebarButton> line : lines) {
+            List<SidebarButton> prioritized = line.stream().filter(b -> b.getPriority() > 0)
+                    .sorted(Comparator.comparingInt(SidebarButton::getPriority)).collect(Collectors.toList());
+            line.removeAll(prioritized);
+            for (SidebarButton b : prioritized) {
+                line.add(MathHelper.clamp_int(b.getPriority() - 1, 0, line.size()), b);
+            }
+        }
+
+        return lines;
+    }
+
+    /**
+     * Moves a button one slot up (-1) or down (1) within its line, then pins every button of that line to its new slot
+     * so the order is kept on the next load.
+     */
+    public void moveButton(SidebarButton button, int offset) {
+        for (List<SidebarButton> line : getButtonLines(ServerUtilitiesClientConfig.sidebar_placement)) {
+            int index = line.indexOf(button);
+            if (index == -1) continue;
+            if (index + offset < 0 || index + offset >= line.size()) return;
+
+            Collections.swap(line, index, index + offset);
+            for (int i = 0; i < line.size(); i++) {
+                line.get(i).setPriority(i < MAX_PRIORITY ? i + 1 : 0);
+            }
+            return;
+        }
+    }
+
+    public void resetOrder() {
+        for (SidebarButtonGroup group : groups) {
+            for (SidebarButton button : group.getButtons()) {
+                button.setPriority(0);
+            }
+        }
     }
 
     public void saveConfig() {

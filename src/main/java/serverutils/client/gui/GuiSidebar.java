@@ -1,9 +1,7 @@
 package serverutils.client.gui;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
-import java.util.stream.Collectors;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
@@ -184,7 +182,7 @@ public class GuiSidebar extends GuiButton {
         int rx = 0, ry = 0;
         int max = placement.getMaxInRow();
 
-        for (List<SidebarButton> line : getButtonLines()) {
+        for (List<SidebarButton> line : SidebarButtonManager.INSTANCE.getButtonLines(placement)) {
             boolean addedAny = false;
             for (SidebarButton button : line) {
                 buttons.add(new GuiButtonSidebar(rx, ry, button));
@@ -212,32 +210,6 @@ public class GuiSidebar extends GuiButton {
                 ry++;
             }
         }
-    }
-
-    /**
-     * Visible buttons split into lines: one per group when grouped, otherwise a single line. A button with a priority
-     * is moved to that exact slot of its line (1 = first), the rest fill the free slots in their default order.
-     */
-    private List<List<SidebarButton>> getButtonLines() {
-        List<List<SidebarButton>> lines = new ArrayList<>();
-
-        for (SidebarButtonGroup group : SidebarButtonManager.INSTANCE.groups) {
-            if (lines.isEmpty() || placement == EnumPlacement.GROUPED) lines.add(new ArrayList<>());
-            for (SidebarButton button : group.getButtons()) {
-                if (button.isActuallyVisible()) lines.get(lines.size() - 1).add(button);
-            }
-        }
-
-        for (List<SidebarButton> line : lines) {
-            List<SidebarButton> prioritized = line.stream().filter(b -> b.getPriority() > 0)
-                    .sorted(Comparator.comparingInt(SidebarButton::getPriority)).collect(Collectors.toList());
-            line.removeAll(prioritized);
-            for (SidebarButton b : prioritized) {
-                line.add(MathHelper.clamp_int(b.getPriority() - 1, 0, line.size()), b);
-            }
-        }
-
-        return lines;
     }
 
     private void setButtonLocations(Minecraft mc, int mx, int my) {
