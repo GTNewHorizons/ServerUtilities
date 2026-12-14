@@ -25,6 +25,7 @@ import serverutils.client.EnumSidebarLocation;
 import serverutils.client.ServerUtilitiesClientConfig;
 import serverutils.lib.client.ClientUtils;
 import serverutils.lib.client.GlStateManager;
+import serverutils.lib.gui.Widget;
 import serverutils.lib.icon.Color4I;
 
 @EventBusSubscriber(side = Side.CLIENT)
@@ -163,10 +164,12 @@ public class GuiSidebar extends GuiButton {
                     this.isDragging = true;
                     this.dragStartX = mx;
                     this.dragStartY = my;
-                } else {
+                } else if (Widget.isAltKeyDown()) {
                     this.pressedButton = mouseOver;
                     this.pressX = mx;
                     this.pressY = my;
+                } else {
+                    mouseOver.button.onClicked(GuiScreen.isShiftKeyDown());
                 }
                 return true;
             }
@@ -228,14 +231,9 @@ public class GuiSidebar extends GuiButton {
 
             draggedButton = null;
             reorderTarget = -1;
-            pressedButton = null;
-            return;
         }
 
-        if (pressedButton != null) {
-            pressedButton.button.onClicked(GuiScreen.isShiftKeyDown());
-            pressedButton = null;
-        }
+        pressedButton = null;
     }
 
     /** Picks the icon closest to the mouse. The dragged icon is ignored. */
