@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,7 +35,7 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
     private static final String SIDEBAR_BUTTONS_FILE = "sidebar_buttons.json";
     private static final String POSITION = "position";
     private static final String GROUP = "group";
-    private static final int MAX_PRIORITY = 100;
+    private static final int MAX_PRIORITY = 20;
 
     @Override
     public void onResourceManagerReload(IResourceManager manager) {
@@ -142,7 +143,7 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
         }
 
         for (SidebarButtonGroup group : groupMap.values()) {
-            if (!group.getButtons().isEmpty() || group.isKeepWhenEmpty()) {
+            if (!group.getButtons().isEmpty()) {
                 group.getButtons().sort(null);
                 groups.add(group);
             }
@@ -195,152 +196,143 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
         moveToGroup(button, group);
     }
 
-    /** Moves a button into another group. The old group keeps its column as an empty drop target. */
-    public static void moveToGroup(SidebarButton button, SidebarButtonGroup group) {
-        if (group == null || group == button.group) return;
+    private static void moveToGroup(SidebarButton button, SidebarButtonGroup group) {
+        if (group == null || group == button.getGroup()) return;
 
-        button.group.setKeepWhenEmpty(true);
-        button.group.getButtons().remove(button);
+        button.getGroup().getButtons().remove(button);
         group.getButtons().add(button);
-        button.group = group;
+        button.setGroup(group);
     }
 
-    /** One line of the sidebar: a group in GROUPED placement, or the single line otherwise. */
+    /** One line of the sidebar: a group in GROUPED placement, or every group together (group is null) otherwise. */
     public static class Line {
 
         public final SidebarButtonGroup group;
-        public final List<SidebarButton> buttons;
+        public final List<SidebarButton> buttons = new ArrayList<>();
 
-        Line(SidebarButtonGroup group, List<SidebarButton> buttons) {
+        Line(SidebarButtonGroup group) {
             this.group = group;
-            this.buttons = buttons;
+        }
+
+        boolean contains(SidebarButtonGroup g) {
+            return group == null || group == g;
         }
     }
 
     /**
-     * Buttons of every line in saved order, hidden ones included. In GROUPED placement a group that the player emptied
-     * keeps its line, so the empty column stays a drop target.
+     * The visible buttons of every line, in display order. A button with a priority goes into that exact slot of its
+     * line (1 = first), the rest fill the free slots in their default order, and a priority past the end goes last.
      */
     public List<Line> getLines(EnumPlacement placement) {
         List<Line> lines = new ArrayList<>();
 
-        if (placement == EnumPlacement.GROUPED) {
-            for (SidebarButtonGroup group : groups) {
-                if (group.getButtons().isEmpty() && !group.isKeepWhenEmpty()) continue;
-
-                List<SidebarButton> line = new ArrayList<>(group.getButtons());
-                sortByPriority(line);
-                lines.add(new Line(group, line));
+        for (SidebarButtonGroup group : groups) {
+            if (lines.isEmpty() || placement == EnumPlacement.GROUPED) {
+                lines.add(new Line(placement == EnumPlacement.GROUPED ? group : null));
             }
-        } else {
-            List<SidebarButton> line = new ArrayList<>();
-
-            for (SidebarButtonGroup group : groups) {
-                line.addAll(group.getButtons());
+            for (SidebarButton button : group.getButtons()) {
+                if (button.isActuallyVisible()) lines.get(lines.size() - 1).buttons.add(button);
             }
+        }
 
-            sortByPriority(line);
-            lines.add(new Line(null, line));
+        for (Line line : lines) {
+            sortByPriority(line.buttons);
         }
 
         return lines;
     }
 
-    /** The same lines, but only the buttons that are shown. */
-    public List<List<SidebarButton>> getVisibleLines(EnumPlacement placement) {
-        List<List<SidebarButton>> lines = new ArrayList<>();
-
-        for (Line line : getLines(placement)) {
-            lines.add(visibleOrderOf(line.buttons));
-        }
-
-        return lines;
-    }
-
-    /** Puts each button with a priority into its slot (1 = first). Buttons without a priority fill the free slots. */
-    public static void sortByPriority(List<SidebarButton> line) {
-        if (line.size() < 2) return;
-
+    private static void sortByPriority(List<SidebarButton> line) {
         SidebarButton[] slots = new SidebarButton[line.size()];
         List<SidebarButton> free = new ArrayList<>();
+        List<SidebarButton> pastEnd = new ArrayList<>();
 
         for (SidebarButton button : line) {
             int slot = button.getPriority() - 1;
 
-            if (slot >= 0 && slot < slots.length && slots[slot] == null) {
+            if (slot >= slots.length) {
+                pastEnd.add(button);
+            } else if (slot >= 0 && slots[slot] == null) {
                 slots[slot] = button;
             } else {
+                // No priority, or the slot is already taken
                 free.add(button);
             }
         }
 
+        pastEnd.sort(Comparator.comparingInt(SidebarButton::getPriority));
+        free.addAll(pastEnd);
         int next = 0;
 
         for (int i = 0; i < slots.length; i++) {
-            if (slots[i] == null) {
-                slots[i] = free.get(next++);
-            }
+            if (slots[i] == null) slots[i] = free.get(next++);
         }
 
         line.clear();
-
-        for (SidebarButton button : slots) {
-            line.add(button);
-        }
+        Collections.addAll(line, slots);
     }
 
-    public static List<SidebarButton> visibleOrderOf(List<SidebarButton> line) {
-        List<SidebarButton> order = new ArrayList<>(line.size());
+    private Line getLine(SidebarButton button, EnumPlacement placement) {
+        for (Line line : getLines(placement)) {
+            if (line.buttons.contains(button)) return line;
+        }
 
-        for (SidebarButton button : line) {
-            if (button.isActuallyVisible()) {
-                order.add(button);
+        return null;
+    }
+
+    /**
+     * Pins the buttons of a line to the given order (1, 2, 3...). Hidden buttons of that line lose their priority, so
+     * they fill a free slot when they show up again.
+     */
+    private void applyOrder(Line line, List<SidebarButton> order) {
+        for (SidebarButtonGroup group : groups) {
+            if (!line.contains(group)) continue;
+            for (SidebarButton button : group.getButtons()) {
+                if (!button.isActuallyVisible()) button.setPriority(0);
             }
         }
 
-        return order;
-    }
-
-    /** Writes the visible order as priorities. Hidden buttons keep their place in the line. */
-    public static void applyOrder(List<SidebarButton> line, List<SidebarButton> order) {
-        List<SidebarButton> result = new ArrayList<>(line.size());
-        int next = 0;
-
-        for (SidebarButton button : line) {
-            result.add(button.isActuallyVisible() && next < order.size() ? order.get(next++) : button);
+        for (int i = 0; i < order.size(); i++) {
+            order.get(i).setPriority(i < MAX_PRIORITY ? i + 1 : 0);
         }
-
-        for (int i = 0; i < result.size(); i++) {
-            result.get(i).setPriority(i + 1);
-        }
-    }
-
-    /** Gives every button of the group a priority without gaps, so the order stays correct after a button leaves it. */
-    public static void renumber(SidebarButtonGroup group) {
-        List<SidebarButton> line = new ArrayList<>(group.getButtons());
-        sortByPriority(line);
-        applyOrder(line, visibleOrderOf(line));
     }
 
     /** Moves a button one slot up (-1) or down (1) within its line. */
     public void moveButton(SidebarButton button, int offset) {
-        for (Line line : getLines(ServerUtilitiesClientConfig.sidebar_placement)) {
-            List<SidebarButton> order = visibleOrderOf(line.buttons);
-            int index = order.indexOf(button);
+        Line line = getLine(button, ServerUtilitiesClientConfig.sidebar_placement);
+        if (line == null) return;
 
-            if (index < 0) continue;
+        int index = line.buttons.indexOf(button);
+        if (index + offset < 0 || index + offset >= line.buttons.size()) return;
 
-            int target = index + offset;
-
-            if (target < 0 || target >= order.size()) return;
-
-            Collections.swap(order, index, target);
-            applyOrder(line.buttons, order);
-            return;
-        }
+        List<SidebarButton> order = new ArrayList<>(line.buttons);
+        Collections.swap(order, index, index + offset);
+        applyOrder(line, order);
     }
 
-    /** Clears the order and the column changes, so every button goes back to its mod's default place. */
+    /**
+     * Drops a button before or after another one. In GROUPED placement a drop on another group's column also moves the
+     * button into that group.
+     */
+    public void dropButton(SidebarButton moved, SidebarButton target, boolean after, EnumPlacement placement) {
+        if (moved == target || !moved.isActuallyVisible() || !target.isActuallyVisible()) return;
+
+        SidebarButtonGroup oldGroup = moved.getGroup();
+
+        if (placement == EnumPlacement.GROUPED && oldGroup != target.getGroup()) {
+            moveToGroup(moved, target.getGroup());
+            Line oldLine = getLines(placement).stream().filter(l -> l.group == oldGroup).findFirst().orElse(null);
+            if (oldLine != null) applyOrder(oldLine, oldLine.buttons);
+        }
+
+        Line line = getLine(moved, placement);
+        List<SidebarButton> order = new ArrayList<>(line.buttons);
+        order.remove(moved);
+        order.add(order.indexOf(target) + (after ? 1 : 0), moved);
+        applyOrder(line, order);
+    }
+
+    /** Clears the order and the group changes, so every button goes back to its mod's default place. */
     public void resetOrder() {
         List<SidebarButton> all = new ArrayList<>();
 
@@ -350,16 +342,14 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
 
         for (SidebarButton button : all) {
             button.setPriority(0);
-
-            if (button.group != button.getDefaultGroup()) {
-                button.group.getButtons().remove(button);
-                button.getDefaultGroup().getButtons().add(button);
-                button.group = button.getDefaultGroup();
-            }
+            if (!groups.contains(button.group)) groups.add(button.group);
+            moveToGroup(button, button.group);
         }
 
+        groups.removeIf(group -> group.getButtons().isEmpty());
+        groups.sort(null);
+
         for (SidebarButtonGroup group : groups) {
-            group.setKeepWhenEmpty(false);
             group.getButtons().sort(null);
         }
     }
@@ -376,7 +366,7 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
                     o.add(button.id.getResourceDomain(), o1);
                 }
 
-                if (button.getPriority() > 0 || button.group != button.getDefaultGroup()) {
+                if (button.getPriority() > 0 || button.getGroup() != button.group) {
                     JsonObject o3 = new JsonObject();
                     o3.addProperty("enabled", button.getConfig());
 
@@ -384,8 +374,8 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
                         o3.addProperty("priority", button.getPriority());
                     }
 
-                    if (button.group != button.getDefaultGroup()) {
-                        o3.addProperty(GROUP, button.group.getId().toString());
+                    if (button.getGroup() != button.group) {
+                        o3.addProperty(GROUP, button.getGroup().getId().toString());
                     }
 
                     o1.add(button.id.getResourcePath(), o3);

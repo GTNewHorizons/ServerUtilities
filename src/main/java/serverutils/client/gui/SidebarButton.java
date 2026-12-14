@@ -33,8 +33,8 @@ public class SidebarButton implements Comparable<SidebarButton> {
     public static final BooleanSupplier NEI_NOT_LOADED = () -> !OtherMods.isNEILoaded();
 
     public final ResourceLocation id;
-    public SidebarButtonGroup group;
-    private final SidebarButtonGroup defaultGroup;
+    public final SidebarButtonGroup group;
+    private SidebarButtonGroup currentGroup;
     private Icon icon = Icon.EMPTY;
     private int x = 0;
     private boolean defaultConfig = true;
@@ -50,7 +50,7 @@ public class SidebarButton implements Comparable<SidebarButton> {
 
     public SidebarButton(ResourceLocation _id, SidebarButtonGroup g, JsonObject json) {
         group = g;
-        defaultGroup = g;
+        currentGroup = g;
         id = _id;
 
         if (json.has("icon")) {
@@ -212,13 +212,17 @@ public class SidebarButton implements Comparable<SidebarButton> {
         return priority;
     }
 
-    /** The group from the mod config file, before the player moved the button to another group. */
-    public SidebarButtonGroup getDefaultGroup() {
-        return defaultGroup;
-    }
-
     public void setPriority(int value) {
         priority = value;
+    }
+
+    /** The group the button is shown in. Differs from {@link #group} when the player dragged it to another group. */
+    public SidebarButtonGroup getGroup() {
+        return currentGroup;
+    }
+
+    public void setGroup(SidebarButtonGroup value) {
+        currentGroup = value;
     }
 
     @Override

@@ -35,14 +35,12 @@ public class GuiSidebar extends GuiButton {
     public static int dragOffsetX = 0, dragOffsetY = 0;
     private final GuiContainer gui;
     public final List<GuiButtonSidebar> buttons;
-    private final List<EmptySlot> emptySlots = new ArrayList<>();
     private int dragStartX, dragStartY;
     private int pressX, pressY;
     private GuiButtonSidebar mouseOver;
     private GuiButtonSidebar pressedButton;
     private GuiButtonSidebar draggedButton;
     private int reorderTarget = -1;
-    private int reorderEmptyTarget = -1;
     private boolean isDragging;
     private boolean reordering;
     private final EnumSidebarLocation location;
@@ -63,7 +61,7 @@ public class GuiSidebar extends GuiButton {
             clearButtons();
         }
 
-        if (buttons.isEmpty() && emptySlots.isEmpty()) {
+        if (buttons.isEmpty()) {
             addButtonsToSidebar();
         }
 
@@ -84,13 +82,6 @@ public class GuiSidebar extends GuiButton {
             if (mx >= b.x && my >= b.y && mx < b.x + 16 && my < b.y + 16) {
                 mouseOver = b;
             }
-        }
-
-        for (EmptySlot slot : emptySlots) {
-            x = Math.min(x, slot.x);
-            y = Math.min(y, slot.y);
-            maxX = Math.max(maxX, slot.x + 16);
-            maxY = Math.max(maxY, slot.y + 16);
         }
 
         if (reordering) {
@@ -139,11 +130,6 @@ public class GuiSidebar extends GuiButton {
                     GlStateManager.color(1F, 1F, 1F, 1F);
                 }
             }
-        }
-
-        if (reordering && reorderEmptyTarget >= 0 && reorderEmptyTarget < emptySlots.size()) {
-            EmptySlot slot = emptySlots.get(reorderEmptyTarget);
-            Color4I.WHITE.withAlpha(60).draw(slot.x, slot.y, 16, 16);
         }
 
         if (reordering) {
@@ -232,17 +218,16 @@ public class GuiSidebar extends GuiButton {
         if (reordering) {
             reordering = false;
 
-            if (draggedButton != null) {
-                if (reorderTarget >= 0 && reorderTarget < buttons.size()) {
-                    moveButton(draggedButton, reorderTarget, mx, my);
-                } else if (reorderEmptyTarget >= 0 && reorderEmptyTarget < emptySlots.size()) {
-                    moveToEmptySlot(draggedButton, emptySlots.get(reorderEmptyTarget));
-                }
+            if (draggedButton != null && reorderTarget >= 0 && reorderTarget < buttons.size()) {
+                GuiButtonSidebar target = buttons.get(reorderTarget);
+                SidebarButtonManager.INSTANCE
+                        .dropButton(draggedButton.button, target.button, isAfter(target, mx, my), placement);
+                SidebarButtonManager.INSTANCE.saveConfig();
+                clearButtons();
             }
 
             draggedButton = null;
             reorderTarget = -1;
-            reorderEmptyTarget = -1;
             pressedButton = null;
             return;
         }
@@ -253,12 +238,9 @@ public class GuiSidebar extends GuiButton {
         }
     }
 
-    /**
-     * Picks the icon or the empty column closest to the mouse. The dragged icon is ignored.
-     */
+    /** Picks the icon closest to the mouse. The dragged icon is ignored. */
     private void updateReorderTarget(int mx, int my) {
         reorderTarget = -1;
-        reorderEmptyTarget = -1;
 
         int bestDistance = Integer.MAX_VALUE;
 
@@ -277,71 +259,6 @@ public class GuiSidebar extends GuiButton {
             }
         }
 
-        for (int i = 0; i < emptySlots.size(); i++) {
-            EmptySlot slot = emptySlots.get(i);
-
-            if (slot.group == draggedButton.button.group) continue;
-
-            int dx = (slot.x + 8) - mx;
-            int dy = (slot.y + 8) - my;
-            int distance = dx * dx + dy * dy;
-
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                reorderTarget = -1;
-                reorderEmptyTarget = i;
-            }
-        }
-    }
-
-    /** Moves the dragged icon into an empty column. */
-    private void moveToEmptySlot(GuiButtonSidebar dragged, EmptySlot slot) {
-        SidebarButton moved = dragged.button;
-
-        if (slot.group == null || slot.group == moved.group) return;
-
-        SidebarButtonGroup oldGroup = moved.group;
-        SidebarButtonManager.moveToGroup(moved, slot.group);
-
-        SidebarButtonManager.renumber(oldGroup);
-        SidebarButtonManager.renumber(slot.group);
-
-        SidebarButtonManager.INSTANCE.saveConfig();
-        clearButtons();
-    }
-
-    /**
-     * Drops the dragged icon onto the slot of the target icon, writes the new order to the config and rebuilds the
-     * sidebar. In GROUPED placement a drop on another column also moves the icon into the group of that column.
-     */
-    private void moveButton(GuiButtonSidebar dragged, int targetIndex, int mx, int my) {
-        SidebarButton moved = dragged.button;
-        SidebarButton target = buttons.get(targetIndex).button;
-
-        if (moved == target) return;
-
-        boolean after = isAfter(buttons.get(targetIndex), mx, my);
-
-        if (placement == EnumPlacement.GROUPED && moved.group != target.group) {
-            SidebarButtonGroup oldGroup = moved.group;
-            SidebarButtonManager.moveToGroup(moved, target.group);
-            SidebarButtonManager.renumber(oldGroup);
-        }
-
-        List<SidebarButton> line = getLineFor(moved);
-        List<SidebarButton> order = SidebarButtonManager.visibleOrderOf(line);
-
-        order.remove(moved);
-
-        int index = order.indexOf(target);
-
-        if (index < 0) return;
-
-        order.add(after ? index + 1 : index, moved);
-        SidebarButtonManager.applyOrder(line, order);
-
-        SidebarButtonManager.INSTANCE.saveConfig();
-        clearButtons();
     }
 
     /**
@@ -360,27 +277,13 @@ public class GuiSidebar extends GuiButton {
         return dx * dirX + dy * dirY > 0;
     }
 
-    private List<SidebarButton> getLineFor(SidebarButton button) {
-        for (SidebarButtonManager.Line line : SidebarButtonManager.INSTANCE.getLines(placement)) {
-            if (line.buttons.contains(button)) {
-                return line.buttons;
-            }
-        }
-
-        return new ArrayList<>();
-    }
-
     private void addButtonsToSidebar() {
         int rx = 0, ry = 0;
         int max = placement.getMaxInRow();
 
-        emptySlots.clear();
-
         for (SidebarButtonManager.Line line : SidebarButtonManager.INSTANCE.getLines(placement)) {
             boolean addedAny = false;
             for (SidebarButton button : line.buttons) {
-                if (!button.isActuallyVisible()) continue;
-
                 buttons.add(new GuiButtonSidebar(rx, ry, button));
                 switch (placement) {
                     case HORIZONTAL -> ry++;
@@ -402,10 +305,6 @@ public class GuiSidebar extends GuiButton {
                 }
             }
             if (addedAny) {
-                rx = 0;
-                ry++;
-            } else if (line.group != null && line.buttons.isEmpty()) {
-                emptySlots.add(new EmptySlot(rx, ry, line.group));
                 rx = 0;
                 ry++;
             }
@@ -438,58 +337,21 @@ public class GuiSidebar extends GuiButton {
         int maxOffsetY = mc.currentScreen.height - 16;
 
         for (GuiButtonSidebar button : buttons) {
-            setLocation(button, offsetX, offsetY, actualOffsetX, actualOffsetY, maxOffsetX, maxOffsetY);
-        }
-
-        for (EmptySlot slot : emptySlots) {
-            setLocation(slot, offsetX, offsetY, actualOffsetX, actualOffsetY, maxOffsetX, maxOffsetY);
-        }
-    }
-
-    private void setLocation(GuiButtonSidebar button, int offsetX, int offsetY, int actualOffsetX, int actualOffsetY,
-            int maxOffsetX, int maxOffsetY) {
-        if (location == EnumSidebarLocation.TOP_LEFT) {
-            button.x = 1 + button.buttonX * 17;
-            button.y = 1 + button.buttonY * 17;
-        } else if (location.isLocked()) {
-            button.x = gui.guiLeft - offsetX - button.buttonY * 17;
-            button.y = gui.guiTop + offsetY + button.buttonX * 17;
-        } else {
-            button.x = MathHelper.clamp_int((gui.guiLeft - button.buttonY * 17) - actualOffsetX, 0, maxOffsetX);
-            button.y = MathHelper.clamp_int((gui.guiTop + button.buttonX * 17) - actualOffsetY, 0, maxOffsetY);
-        }
-    }
-
-    private void setLocation(EmptySlot slot, int offsetX, int offsetY, int actualOffsetX, int actualOffsetY,
-            int maxOffsetX, int maxOffsetY) {
-        if (location == EnumSidebarLocation.TOP_LEFT) {
-            slot.x = 1 + slot.buttonX * 17;
-            slot.y = 1 + slot.buttonY * 17;
-        } else if (location.isLocked()) {
-            slot.x = gui.guiLeft - offsetX - slot.buttonY * 17;
-            slot.y = gui.guiTop + offsetY + slot.buttonX * 17;
-        } else {
-            slot.x = MathHelper.clamp_int((gui.guiLeft - slot.buttonY * 17) - actualOffsetX, 0, maxOffsetX);
-            slot.y = MathHelper.clamp_int((gui.guiTop + slot.buttonX * 17) - actualOffsetY, 0, maxOffsetY);
+            if (location == EnumSidebarLocation.TOP_LEFT) {
+                button.x = 1 + button.buttonX * 17;
+                button.y = 1 + button.buttonY * 17;
+            } else if (location.isLocked()) {
+                button.x = gui.guiLeft - offsetX - button.buttonY * 17;
+                button.y = gui.guiTop + offsetY + button.buttonX * 17;
+            } else {
+                button.x = MathHelper.clamp_int((gui.guiLeft - button.buttonY * 17) - actualOffsetX, 0, maxOffsetX);
+                button.y = MathHelper.clamp_int((gui.guiTop + button.buttonX * 17) - actualOffsetY, 0, maxOffsetY);
+            }
         }
     }
 
     public void clearButtons() {
         buttons.clear();
-        emptySlots.clear();
-    }
-
-    private static class EmptySlot {
-
-        final int buttonX, buttonY;
-        final SidebarButtonGroup group;
-        int x, y;
-
-        EmptySlot(int x, int y, SidebarButtonGroup group) {
-            buttonX = x;
-            buttonY = y;
-            this.group = group;
-        }
     }
 
     public static class GuiButtonSidebar {

@@ -168,12 +168,13 @@ public class GuiSidebarButtonConfig extends GuiButtonListBase {
 
         // Buttons shown on the sidebar first, in their real order. A button can only move within its own line.
         List<SidebarButton> shown = new ArrayList<>();
-        for (List<SidebarButton> line : SidebarButtonManager.INSTANCE
-                .getVisibleLines(ServerUtilitiesClientConfig.sidebar_placement)) {
-            for (int i = 0; i < line.size(); i++) {
-                panel.add(new ButtonConfigSidebarButton(panel, line.get(i), i > 0, i < line.size() - 1));
+        for (SidebarButtonManager.Line line : SidebarButtonManager.INSTANCE
+                .getLines(ServerUtilitiesClientConfig.sidebar_placement)) {
+            for (int i = 0; i < line.buttons.size(); i++) {
+                panel.add(
+                        new ButtonConfigSidebarButton(panel, line.buttons.get(i), i > 0, i < line.buttons.size() - 1));
             }
-            shown.addAll(line);
+            shown.addAll(line.buttons);
         }
 
         // Then the turned-off ones, which take no slot and so can't be moved
