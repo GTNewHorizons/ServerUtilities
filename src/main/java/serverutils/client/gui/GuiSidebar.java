@@ -220,6 +220,7 @@ public class GuiSidebar extends GuiButton {
 
         if (reordering) {
             reordering = false;
+            if (draggedButton != null) updateReorderTarget(mx, my);
 
             if (draggedButton != null && reorderTarget >= 0 && reorderTarget < buttons.size()) {
                 GuiButtonSidebar target = buttons.get(reorderTarget);
