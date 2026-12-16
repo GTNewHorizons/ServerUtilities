@@ -13,7 +13,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.IResource;
 import net.minecraft.client.resources.IResourceManager;
 import net.minecraft.client.resources.IResourceManagerReloadListener;
-import net.minecraft.util.MathHelper;
 import net.minecraft.util.ResourceLocation;
 
 import com.google.gson.JsonElement;
@@ -35,7 +34,6 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
     private static final String SIDEBAR_BUTTONS_FILE = "sidebar_buttons.json";
     private static final String POSITION = "position";
     private static final String GROUP = "group";
-    private static final int MAX_PRIORITY = 20;
 
     @Override
     public void onResourceManagerReload(IResourceManager manager) {
@@ -183,7 +181,7 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
 
         JsonObject o = e.getAsJsonObject();
         if (o.has("enabled")) button.setConfig(o.get("enabled").getAsBoolean());
-        if (o.has("priority")) button.setPriority(MathHelper.clamp_int(o.get("priority").getAsInt(), 0, MAX_PRIORITY));
+        if (o.has("priority")) button.setPriority(Math.max(o.get("priority").getAsInt(), 0));
     }
 
     /** Moves a button into the group that the player dropped it on. */
@@ -292,7 +290,7 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
         }
 
         for (int i = 0; i < order.size(); i++) {
-            order.get(i).setPriority(i < MAX_PRIORITY ? i + 1 : 0);
+            order.get(i).setPriority(i + 1);
         }
     }
 
