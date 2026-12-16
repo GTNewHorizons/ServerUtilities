@@ -244,24 +244,23 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
 
     private static void sortByPriority(List<SidebarButton> line) {
         SidebarButton[] slots = new SidebarButton[line.size()];
+        List<SidebarButton> pinned = new ArrayList<>();
         List<SidebarButton> free = new ArrayList<>();
-        List<SidebarButton> pastEnd = new ArrayList<>();
 
         for (SidebarButton button : line) {
-            int slot = button.getPriority() - 1;
-
-            if (slot >= slots.length) {
-                pastEnd.add(button);
-            } else if (slot >= 0 && slots[slot] == null) {
-                slots[slot] = button;
-            } else {
-                // No priority, or the slot is already taken
-                free.add(button);
-            }
+            (button.getPriority() > 0 ? pinned : free).add(button);
         }
 
-        pastEnd.sort(Comparator.comparingInt(SidebarButton::getPriority));
-        free.addAll(pastEnd);
+        pinned.sort(Comparator.comparingInt(SidebarButton::getPriority));
+        int slot = -1;
+
+        for (int i = 0; i < pinned.size(); i++) {
+            // The wanted slot, but never before the previous pinned button
+            int wanted = Math.max(pinned.get(i).getPriority() - 1, slot + 1);
+            slot = Math.min(wanted, slots.length - (pinned.size() - i));
+            slots[slot] = pinned.get(i);
+        }
+
         int next = 0;
 
         for (int i = 0; i < slots.length; i++) {
