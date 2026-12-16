@@ -18,6 +18,7 @@ import net.minecraft.util.ResourceLocation;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
+import serverutils.ServerUtilities;
 import serverutils.ServerUtilitiesConfig;
 import serverutils.client.EnumPlacement;
 import serverutils.client.ServerUtilitiesClient;
@@ -126,8 +127,15 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
                                 JsonElement buttonConfig = getButtonConfig(sidebarButtonConfig, button.id);
 
                                 if (buttonConfig != null) {
-                                    applyButtonConfig(button, buttonConfig);
-                                    applyGroupOverride(button, buttonConfig, groupMap);
+                                    try {
+                                        applyButtonConfig(button, buttonConfig);
+                                        applyGroupOverride(button, buttonConfig, groupMap);
+                                    } catch (RuntimeException ex) {
+                                        ServerUtilities.LOGGER.warn(
+                                                "Ignoring invalid sidebar button config for {}: {}",
+                                                button.id,
+                                                buttonConfig);
+                                    }
                                 }
                             }
                         }
