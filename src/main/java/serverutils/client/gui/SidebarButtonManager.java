@@ -278,19 +278,27 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
     }
 
     /**
-     * Pins the buttons of a line to the given order (1, 2, 3...). Hidden buttons of that line lose their priority, so
-     * they fill a free slot when they show up again.
+     * Pins the buttons of a line to the given visible order. Hidden buttons (turned off, op-only, missing on this
+     * server) are numbered too and keep their spot, so their place isn't lost when they show up again.
      */
     private void applyOrder(Line line, List<SidebarButton> order) {
+        List<SidebarButton> all = new ArrayList<>();
+
         for (SidebarButtonGroup group : groups) {
-            if (!line.contains(group)) continue;
-            for (SidebarButton button : group.getButtons()) {
-                if (!button.isActuallyVisible()) button.setPriority(0);
-            }
+            if (line.contains(group)) all.addAll(group.getButtons());
         }
 
-        for (int i = 0; i < order.size(); i++) {
-            order.get(i).setPriority(i + 1);
+        sortByPriority(all);
+
+        // Fit the new visible order into the visible spots, hidden buttons stay where they are
+        int next = 0;
+
+        for (int i = 0; i < all.size(); i++) {
+            if (all.get(i).isActuallyVisible()) all.set(i, order.get(next++));
+        }
+
+        for (int i = 0; i < all.size(); i++) {
+            all.get(i).setPriority(i + 1);
         }
     }
 
