@@ -25,18 +25,25 @@ import serverutils.client.EnumSidebarLocation;
 import serverutils.client.ServerUtilitiesClientConfig;
 import serverutils.lib.client.ClientUtils;
 import serverutils.lib.client.GlStateManager;
+import serverutils.lib.gui.Widget;
 import serverutils.lib.icon.Color4I;
 
 @EventBusSubscriber(side = Side.CLIENT)
 public class GuiSidebar extends GuiButton {
 
     private static final List<String> sidebarButtonTooltip = new ArrayList<>();
+    private static final int DRAG_THRESHOLD = 4;
     public static int dragOffsetX = 0, dragOffsetY = 0;
     private final GuiContainer gui;
     public final List<GuiButtonSidebar> buttons;
     private int dragStartX, dragStartY;
+    private int pressX, pressY;
     private GuiButtonSidebar mouseOver;
+    private GuiButtonSidebar pressedButton;
+    private GuiButtonSidebar draggedButton;
+    private int reorderTarget = -1;
     private boolean isDragging;
+    private boolean reordering;
     private final EnumSidebarLocation location;
     private EnumPlacement placement;
 
@@ -78,6 +85,10 @@ public class GuiSidebar extends GuiButton {
             }
         }
 
+        if (reordering) {
+            mouseOver = null;
+        }
+
         x -= 2;
         y -= 2;
         maxX += 2;
@@ -101,6 +112,8 @@ public class GuiSidebar extends GuiButton {
         GlStateManager.color(1F, 1F, 1F, 1F);
 
         for (GuiButtonSidebar b : buttons) {
+            if (reordering && b == draggedButton) continue;
+
             b.button.getIcon().draw(b.x, b.y, 16, 16);
 
             if (b == mouseOver) {
@@ -117,6 +130,17 @@ public class GuiSidebar extends GuiButton {
                     font.drawString(text, b.x + width - nw + 1, b.y, 0xFFFFFFFF);
                     GlStateManager.color(1F, 1F, 1F, 1F);
                 }
+            }
+        }
+
+        if (reordering) {
+            if (reorderTarget >= 0 && reorderTarget < buttons.size()) {
+                GuiButtonSidebar target = buttons.get(reorderTarget);
+                Color4I.WHITE.withAlpha(90).draw(target.x, target.y, 16, 16);
+            }
+
+            if (draggedButton != null) {
+                draggedButton.button.getIcon().draw(mx - 8, my - 8, 16, 16);
             }
         }
 
@@ -140,6 +164,10 @@ public class GuiSidebar extends GuiButton {
                     this.isDragging = true;
                     this.dragStartX = mx;
                     this.dragStartY = my;
+                } else if (Widget.isAltKeyDown()) {
+                    this.pressedButton = mouseOver;
+                    this.pressX = mx;
+                    this.pressY = my;
                 } else {
                     mouseOver.button.onClicked(GuiScreen.isShiftKeyDown());
                 }
@@ -167,6 +195,18 @@ public class GuiSidebar extends GuiButton {
             dragOffsetY += newDragOffsetY;
             dragStartX = mx;
             dragStartY = my;
+            return;
+        }
+
+        if (pressedButton != null
+                && (Math.abs(mx - pressX) > DRAG_THRESHOLD || Math.abs(my - pressY) > DRAG_THRESHOLD)) {
+            reordering = true;
+            draggedButton = pressedButton;
+            pressedButton = null;
+        }
+
+        if (reordering) {
+            updateReorderTarget(mx, my);
         }
     }
 
@@ -175,17 +215,74 @@ public class GuiSidebar extends GuiButton {
         if (isDragging) {
             this.isDragging = false;
             SidebarButtonManager.INSTANCE.saveConfig();
+            return;
         }
+
+        if (reordering) {
+            reordering = false;
+            if (draggedButton != null) updateReorderTarget(mx, my);
+
+            if (draggedButton != null && reorderTarget >= 0 && reorderTarget < buttons.size()) {
+                GuiButtonSidebar target = buttons.get(reorderTarget);
+                SidebarButtonManager.INSTANCE
+                        .dropButton(draggedButton.button, target.button, isAfter(target, mx, my), placement);
+                SidebarButtonManager.INSTANCE.saveConfig();
+                clearButtons();
+            }
+
+            draggedButton = null;
+            reorderTarget = -1;
+        }
+
+        pressedButton = null;
+    }
+
+    /** Picks the icon closest to the mouse. The dragged icon is ignored. */
+    private void updateReorderTarget(int mx, int my) {
+        reorderTarget = -1;
+
+        int bestDistance = Integer.MAX_VALUE;
+
+        for (int i = 0; i < buttons.size(); i++) {
+            GuiButtonSidebar b = buttons.get(i);
+
+            if (b == draggedButton) continue;
+
+            int dx = (b.x + 8) - mx;
+            int dy = (b.y + 8) - my;
+            int distance = dx * dx + dy * dy;
+
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                reorderTarget = i;
+            }
+        }
+
+    }
+
+    /**
+     * True when the mouse is past the middle of the target icon, seen along the way the icons of a line grow. That
+     * decides if the dropped icon goes before or after the target.
+     */
+    private boolean isAfter(GuiButtonSidebar target, int mx, int my) {
+        int stepX = placement == EnumPlacement.HORIZONTAL ? 0 : 1;
+        int stepY = placement == EnumPlacement.HORIZONTAL ? 1 : 0;
+        int dirX = location == EnumSidebarLocation.TOP_LEFT ? stepX : -stepY;
+        int dirY = location == EnumSidebarLocation.TOP_LEFT ? stepY : stepX;
+
+        int dx = mx - (target.x + 8);
+        int dy = my - (target.y + 8);
+
+        return dx * dirX + dy * dirY > 0;
     }
 
     private void addButtonsToSidebar() {
         int rx = 0, ry = 0;
         int max = placement.getMaxInRow();
 
-        for (SidebarButtonGroup group : SidebarButtonManager.INSTANCE.groups) {
+        for (SidebarButtonManager.Line line : SidebarButtonManager.INSTANCE.getLines(placement)) {
             boolean addedAny = false;
-            for (SidebarButton button : group.getButtons()) {
-                if (!button.isActuallyVisible()) continue;
+            for (SidebarButton button : line.buttons) {
                 buttons.add(new GuiButtonSidebar(rx, ry, button));
                 switch (placement) {
                     case HORIZONTAL -> ry++;
