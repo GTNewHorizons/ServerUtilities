@@ -101,6 +101,11 @@ public class BackwardsCompat {
                             String id = StringUtils.getID(p.getName(), StringUtils.FLAG_ID_DEFAULTS);
                             if (universe.getTeam(id).isValid()) {
                                 id = StringUtils.fromUUID(p.getId());
+                                if (universe.getTeam(id).isValid()) {
+                                    ServerUtilities.LOGGER
+                                            .warn("Skipping claimed chunks of {}, no team ID available", p.getName());
+                                    continue;
+                                }
                             }
                             ForgeTeam team = new ForgeTeam(
                                     universe,
