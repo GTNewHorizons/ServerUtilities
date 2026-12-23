@@ -120,7 +120,7 @@ team_config.serverutilities.free_to_join.tooltip=Jeder kann ohne Einladung beitr
 # Teams
 serverutilities.lang.team.created=Team '%s' erstellt
 serverutilities.lang.team.id_already_exists=ID bereits registriert.
-serverutilities.lang.team.id_invalid=Eine ID kann die die kleingeschriebenen Buchstaben a-z, _ und | beinhalten!
+serverutilities.lang.team.id_invalid=Eine ID kann nur die kleingeschriebenen Buchstaben a-z, 0-9 und _ beinhalten!
 serverutilities.lang.team.deleted=Team '%s' gelöscht
 serverutilities.lang.team.invited=%s zu '%s' eingeladen
 serverutilities.lang.team.invited_you=Du wurdest zu '%s' von %s eingeladen
