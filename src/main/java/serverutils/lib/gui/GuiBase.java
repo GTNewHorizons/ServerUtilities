@@ -397,16 +397,6 @@ public abstract class GuiBase extends Panel implements IOpenableGui {
 
                 return false;
             }
-            case "file": {
-                try {
-                    FilesUtil.openUri(new URI("file:" + path));
-                    return true;
-                } catch (Exception ex) {
-                    ex.printStackTrace();
-                }
-
-                return false;
-            }
             case "command": {
                 ClientUtils.execClientCommand(path, false);
                 return true;

@@ -38,6 +38,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -47,6 +48,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -65,6 +68,8 @@ import net.minecraft.world.WorldProvider;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.storage.AnvilChunkLoader;
 import net.minecraft.world.chunk.storage.RegionFileCache;
+import net.minecraft.world.gen.ChunkProviderServer;
+import net.minecraft.world.storage.ThreadedFileIOBase;
 import net.minecraftforge.common.DimensionManager;
 
 import org.apache.commons.io.IOUtils;
@@ -171,6 +176,19 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     }
 
     @Test
+    public void save_AfterAutosave_SkipsThePlayerAndWorldSaves() throws MinecraftException {
+        WorldServer worldServer = server.worldServers[0];
+        routine.startAfterAutosave();
+
+        BackupResult.Save result = routine.save();
+
+        assertNull(result.error);
+        verify(server.getConfigurationManager(), never()).saveAllPlayerData();
+        verify(worldServer, never()).saveAllChunks(anyBoolean(), any());
+        verify(worldServer).checkSessionLock();
+    }
+
+    @Test
     public void save_WhenUniverseFails_ThrowsException() throws IOException {
         IOException exception = new IOException("An error occurred");
         doThrow(exception).when(universe).saveForBackup();
@@ -201,16 +219,18 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     }
 
     @Test
-    public void flushChunkSaves_DrainsStrandedWorkAndRestoresFlags() throws Exception {
+    public void flushChunkSaves_DrainsStrandedWorkWithoutResumingSaving() throws Exception {
         WorldServer worldServer = mock(WorldServer.class);
         worldServer.levelSaving = true;
+        worldServer.theChunkProviderServer = mock(ChunkProviderServer.class);
         File regionRoot = FileUtils.ensureExists(new File(build, "stranded"));
         StallingLoader loader = new StallingLoader(regionRoot);
         doAnswer(invocation -> {
-            assertFalse("Saving must be enabled while flushing", worldServer.levelSaving);
+            // Off the server thread, turning saving back on would let the server save meanwhile
+            assertTrue(worldServer.levelSaving);
             loader.saveExtraData();
             return null;
-        }).when(worldServer).saveChunkData();
+        }).when(worldServer.theChunkProviderServer).saveExtraData();
 
         try {
             // Chunk 1 is queued after the IO thread found the loader idle, so only saveChunkData can drain it.
@@ -236,10 +256,11 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     }
 
     @Test
-    public void flushChunkSaves_WhenFlushFails_RestoresFlags() {
+    public void flushChunkSaves_WhenFlushFails_Throws() {
         WorldServer worldServer = mock(WorldServer.class);
         worldServer.levelSaving = true;
-        doThrow(new IllegalStateException("flush failed")).when(worldServer).saveChunkData();
+        worldServer.theChunkProviderServer = mock(ChunkProviderServer.class);
+        doThrow(new IllegalStateException("flush failed")).when(worldServer.theChunkProviderServer).saveExtraData();
 
         assertThrows(
                 IllegalStateException.class,
@@ -584,7 +605,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
 
         BackupResult.Save result;
         try (MockedStatic<BackupCandidates> candidates = mockStatic(BackupCandidates.class)) {
-            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean()))
+            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any(), any()))
                     .thenReturn(candidateMock);
             result = routine.save(otherThread).get(5, TimeUnit.SECONDS);
         } finally {
@@ -607,11 +628,13 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         List<Long> scanThreads = new ArrayList<>();
         BackupCandidates candidateMock = mock(BackupCandidates.class);
         doAnswer(call -> scanThreads.add(Thread.currentThread().getId())).when(candidateMock).addFile(any());
+        when(candidateMock.getFiles())
+                .thenReturn(Collections.singletonList(WorldFile.from(BackupCandidates.OVERWORLD, world, levelDat())));
 
         ExecutorService otherThread = Executors.newSingleThreadExecutor();
         BackupResult.Save result;
         try (MockedStatic<BackupCandidates> candidates = mockStatic(BackupCandidates.class)) {
-            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean()))
+            candidates.when(() -> BackupCandidates.scanWorld(eq(world), eq(backups), anyBoolean(), any(), any()))
                     .thenReturn(candidateMock);
             result = routine.save(otherThread).get(5, TimeUnit.SECONDS);
         } finally {
@@ -737,8 +760,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     }
 
     @Test
-    public void snapshotFiles_WhenFileIsMissing_FailsBackup() throws IOException {
-        File deleted = new File(world, "level.dat") {
+    public void snapshotFiles_WhenFileIsDeleted_LeavesItOutAndReportsIt() throws IOException {
+        File deleted = new File(world, "deleted.dat") {
 
             @Override
             public long lastModified() {
@@ -748,15 +771,264 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
             }
         };
 
-        mockCandidates(deleted);
+        Files.write(deleted.toPath(), new byte[] { 1 });
+        mockCandidates(deleted, levelDat());
         BackupResult.Save result = routine.save();
 
-        assertTrue(result.error instanceof NoSuchFileException);
-        assertEquals(deleted.getPath(), result.error.getMessage());
-        assertNull(result.destination);
+        assertNull(result.error);
+        assertEquals(Collections.singletonList(FileUtils.getRelativePath(deleted)), result.deletedFiles);
         assertNoTempFolders(null);
         assertFalse(BackupRoutine.isWorldSavingSuspended());
-        verify(compressor, times(0)).addFileToArchive(any(), any());
+        verify(compressor, times(0)).addFileToArchive(any(), eq(FileUtils.getRelativePath(deleted)));
+        verify(compressor, times(0)).addStreamToArchive(
+                any(),
+                argThat(entry -> entry.getName().equals(FileUtils.getRelativePath(deleted))));
+    }
+
+    @Test
+    public void save_WhenLevelDatIsDeletedWithoutLevelDatOld_FailsWithoutPublishing() throws IOException {
+        File level = new File(world, "level.dat") {
+
+            @Override
+            public long lastModified() {
+                long lastModified = super.lastModified();
+                FileUtils.delete(this);
+                return lastModified;
+            }
+        };
+        Instant lastSuccess = BackupRoutine.getLastSuccessTime();
+        mockCandidates(level);
+
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNotNull("A backup without level.dat or level.dat_old can't be restored", result.error);
+        assertTrue(result.destination == null || !result.destination.exists());
+        assertNoTempFolders(null);
+        assertEquals(lastSuccess, BackupRoutine.getLastSuccessTime());
+        assertFalse(BackupRoutine.isWorldSavingSuspended());
+    }
+
+    @Test
+    public void save_WhenLevelDatIsDeletedAndLevelDatOldIsEmpty_FailsWithoutPublishing() throws IOException {
+        File level = new File(world, "level.dat") {
+
+            @Override
+            public long lastModified() {
+                long lastModified = super.lastModified();
+                FileUtils.delete(this);
+                return lastModified;
+            }
+        };
+        File old = new File(world, "level.dat_old");
+        Files.write(old.toPath(), new byte[0]);
+        Instant lastSuccess = BackupRoutine.getLastSuccessTime();
+        mockCandidates(level, old);
+
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNotNull("Restoring skips an empty level.dat_old", result.error);
+        assertTrue(result.destination == null || !result.destination.exists());
+        assertNoTempFolders(null);
+        assertEquals(lastSuccess, BackupRoutine.getLastSuccessTime());
+    }
+
+    @Test
+    public void save_WhenLevelDatIsDeletedButLevelDatOldIsBackedUp_Succeeds() throws IOException {
+        File level = new File(world, "level.dat") {
+
+            @Override
+            public long lastModified() {
+                long lastModified = super.lastModified();
+                FileUtils.delete(this);
+                return lastModified;
+            }
+        };
+        File old = new File(world, "level.dat_old");
+        Files.write(old.toPath(), new byte[] { 2 });
+        mockCandidates(level, old);
+
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.singletonList(FileUtils.getRelativePath(level)), result.deletedFiles);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            assertNull(zip.getEntry(FileUtils.getRelativePath(level)));
+            assertArchived(zip, "level.dat_old", "level.dat_old", new byte[] { 2 });
+        }
+    }
+
+    private File levelDat() {
+        return new File(world, "level.dat");
+    }
+
+    @Test
+    public void snapshotFiles_WhenDeletedBeforeARetriedCopy_LaterFilesKeepTheirContents() throws Exception {
+        options.snapshotMetaFiles = true;
+        File retried = new File(world, "retried.dat") {
+
+            private int copies;
+
+            @Override
+            public Path toPath() {
+                // Deleted after its first copy was rejected, just before the retry opens it
+                for (StackTraceElement frame : new Throwable().getStackTrace()) {
+                    if (frame.getMethodName().equals("copySnapshotFile") && ++copies == 2) FileUtils.delete(this);
+                    if (frame.getMethodName().equals("copySnapshotFile")) break;
+                }
+                return super.toPath();
+            }
+        };
+        Files.write(retried.toPath(), new byte[100_000]);
+        File later = new File(world, "data/later.dat");
+        FileUtils.ensureExists(later.getParentFile());
+        Files.write(later.toPath(), new byte[] { 5, 6, 7 });
+
+        BackupCandidates candidates = mockCandidates(retried, later, levelDat());
+        WorldFile first = candidates.getFiles().get(0);
+        first.listedModified = Files.getLastModifiedTime(retried.toPath()).toMillis() - 10_000;
+
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.singletonList(FileUtils.getRelativePath(retried)), result.deletedFiles);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            assertNull(zip.getEntry(FileUtils.getRelativePath(retried)));
+            assertArchived(zip, "later", "data/later.dat", new byte[] { 5, 6, 7 });
+        }
+    }
+
+    @Test
+    public void archive_FilesDeletedDuringBackup_AreLeftOutAndReported() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        // Read live, read live from live_backup_files, and copied on demand by the player guard
+        String[] deleted = { "data/villages.dat", "opencomputers/drive/init.lua",
+                "playerdata/" + UUID.randomUUID() + ".dat" };
+        String[] kept = { "data/Forestry.dat", "opencomputers/drive/other.lua", "playerdata/other.dat" };
+        for (String name : deleted) writeNamed(name);
+        for (String name : kept) writeNamed(name);
+
+        int previousLevel = ServerUtilitiesConfig.backups.compression_level;
+        try {
+            for (boolean legacy : new boolean[] { false, true }) {
+                for (int level : new int[] { 0, 1 }) {
+                    String label = (legacy ? "legacy" : "commons") + " level " + level;
+                    ServerUtilitiesConfig.backups.compression_level = level;
+                    for (String name : deleted) writeNamed(name);
+
+                    ICompress spy = spy(legacy ? new LegacyCompressor() : new CommonsCompressor());
+                    doAnswer(call -> {
+                        for (String name : deleted) Files.delete(new File(world, name).toPath());
+                        return call.callRealMethod();
+                    }).when(spy).createOutputStream(any());
+
+                    BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+                    assertNull(label, result.error);
+                    List<String> expected = new ArrayList<>();
+                    for (String name : deleted) expected.add(FileUtils.getRelativePath(new File(world, name)));
+                    assertEquals(label, sorted(expected), sorted(result.deletedFiles));
+
+                    try (ZipFile zip = new ZipFile(result.destination)) {
+                        for (String name : deleted) {
+                            assertNull(
+                                    label + ": " + name,
+                                    zip.getEntry(FileUtils.getRelativePath(new File(world, name))));
+                        }
+                        for (String name : kept)
+                            assertArchived(zip, label, name, name.getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+            }
+        } finally {
+            ServerUtilitiesConfig.backups.compression_level = previousLevel;
+        }
+    }
+
+    @Test
+    public void archive_FileMissingForAMoment_IsReadAgain() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        // Read live, read live from live_backup_files, and copied on demand by the player guard
+        String[] replaced = { "data/villages.dat", "opencomputers/drive/init.lua",
+                "playerdata/" + UUID.randomUUID() + ".dat" };
+        for (String name : replaced) writeNamed(name);
+        Set<String> missingOnce = new HashSet<>();
+        for (String name : replaced) missingOnce.add(FileUtils.getRelativePath(new File(world, name)));
+
+        ICompress spy = spy(new CommonsCompressor());
+        // As if each was caught between the delete and the rename of a replacement
+        doAnswer(call -> {
+            if (missingOnce.remove(call.<String>getArgument(1))) throw new NoSuchFileException("replacing");
+            return call.callRealMethod();
+        }).when(spy).addFileToArchive(any(), any());
+        doAnswer(call -> {
+            if (missingOnce.remove(call.<ZipEntry>getArgument(1).getName())) throw new NoSuchFileException("replacing");
+            return call.callRealMethod();
+        }).when(spy).addStreamToArchive(any(), any());
+
+        BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.emptyList(), result.deletedFiles);
+        assertEquals(Collections.emptySet(), missingOnce);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            for (String name : replaced) assertArchived(zip, name, name, name.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void snapshotFiles_FileMissingForAMoment_IsCopiedAgain() throws Exception {
+        options.snapshotMetaFiles = true;
+        File replaced = new File(world, "level.dat") {
+
+            private boolean missed;
+
+            @Override
+            public Path toPath() {
+                // The first copy opens it between the delete and the rename of a replacement
+                for (StackTraceElement frame : new Throwable().getStackTrace()) {
+                    if (frame.getMethodName().equals("copySnapshotFile") && !missed) {
+                        missed = true;
+                        return super.toPath().resolveSibling("level.dat.replacing");
+                    }
+                }
+                return super.toPath();
+            }
+        };
+        Files.write(replaced.toPath(), new byte[] { 1, 2, 3 });
+
+        mockCandidates(replaced);
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.emptyList(), result.deletedFiles);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            assertArchived(zip, "replaced", "level.dat", new byte[] { 1, 2, 3 });
+        }
+    }
+
+    @Test
+    public void claimOnly_RegionDeletedDuringBackup_IsReportedAndNotRecreated() throws Exception {
+        options.writeOnlyClaimedChunks = true;
+        options.onlyClaimed = true;
+        WorldFile region = WorldFile.from(BackupCandidates.OVERWORLD, world, "region/r.0.0.mca");
+        writeToRegion(region, 0, 0, "claimed");
+        claim(new ChunkDimPos(0, 0, 0));
+
+        ICompress spy = spy(new CommonsCompressor());
+        doAnswer(call -> {
+            Files.delete(region.backing().toPath());
+            return call.callRealMethod();
+        }).when(spy).createOutputStream(any());
+
+        BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+
+        assertNull(result.error);
+        assertEquals(Collections.singletonList(region.runtimeRelativePath()), result.deletedFiles);
+        assertFalse("trimming must not create it again", region.backing().exists());
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            assertNull(zip.getEntry(region.runtimeRelativePath()));
+        }
     }
 
     @Test
@@ -786,10 +1058,10 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         options.snapshotMetaFiles = true;
         options.world = world;
 
-        // The target is the world's own file, but the stable name belongs to the link, not the target
+        // The target is the world's own file, but the save-gated name belongs to the link, not the target
         File target = new File(world, "changing.dat");
         Files.write(target.toPath(), new byte[] { 1, 2, 3 });
-        File link = new File(FileUtils.ensureExists(new File(world, "AE2/spawndata")), "0_0_0.dat");
+        File link = new File(FileUtils.ensureExists(new File(world, "data")), "villages.dat");
         try {
             Files.createSymbolicLink(link.toPath(), target.toPath().toAbsolutePath());
         } catch (IOException | UnsupportedOperationException | SecurityException unsupported) {
@@ -888,7 +1160,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         byte[] previous = { 7, 8, 9 };
 
         for (boolean legacy : new boolean[] { false, true }) {
-            for (String failure : new String[] { "missing-live", "cancel", "close" }) {
+            for (String failure : new String[] { "unreadable-live", "cancel", "close" }) {
                 String label = (legacy ? "legacy " : "commons ") + failure;
 
                 // Stable mod data is read live while archiving, after the snapshot was taken
@@ -898,11 +1170,8 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
                 Files.write(archive.toPath(), previous);
 
                 ICompress spy = spy(legacy ? new LegacyCompressor() : new CommonsCompressor());
-                if (failure.equals("missing-live")) {
-                    doAnswer(call -> {
-                        Files.deleteIfExists(live.toPath());
-                        return call.callRealMethod();
-                    }).when(spy).addFileToArchive(any(), any());
+                if (failure.equals("unreadable-live")) {
+                    doThrow(new IOException("injected read failure")).when(spy).addFileToArchive(any(), any());
                 }
                 if (failure.equals("cancel")) {
                     doAnswer(call -> {
@@ -944,6 +1213,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         WorldFile region = worldFile(BackupCandidates.OVERWORLD, "region/r.0.0.mca");
         writeToRegion(region, 0, 0, "claimed");
         claim(new ChunkDimPos(0, 0, 0));
+        writeNamed("playerdata/player.dat");
 
         // Stands in for a backup abandoned by a timed out stop, which may still be reading its files
         File abandoned = new File(BackupRoutine.BACKUP_TEMP_FOLDER, "backup-abandoned/snapshot/level.dat");
@@ -963,13 +1233,15 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
             BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
             assertNull(result.error);
 
-            // The trimmed region comes from this run's own folder; level.dat is streamed from its spool
+            // The trimmed region comes from this run's own folder; player data is streamed from its spool
             assertEquals(fromTemp.toString(), 1, fromTemp.size());
             Path run = fromTemp.get(0).getName(0);
             assertNotEquals(Paths.get("backup-abandoned"), run);
             verify(spy).addStreamToArchive(
                     any(),
-                    argThat(entry -> entry.getName().equals(FileUtils.getRelativePath(new File(world, "level.dat")))));
+                    argThat(
+                            entry -> entry.getName()
+                                    .equals(FileUtils.getRelativePath(new File(world, "playerdata/player.dat")))));
 
             assertFalse(tempRoot.resolve(run).toFile().exists());
             assertTrue(abandoned.isFile());
@@ -1015,18 +1287,31 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     public void snapshotFiles_StableModDataReadLiveAndOtherModDataFromSnapshot() throws Exception {
         options.snapshotMetaFiles = true;
         options.world = world;
+        // Covers how zone maps are read when backups include them
+        options.excludeZoneMaps = false;
 
-        String[] stable = { "AE2/spawndata/0_0_0.dat",
-                "betterquesting/backup/3.8.75-GTNH/QuestDatabase_backup_3.8.75-GTNH.json", "forcedchunks.dat",
-                "multipart.dat", "RedstoneEther/node1.dat", "RedstoneEther/dimMap.dat", "DIM7/forcedchunks.dat",
-                "DIM7/multipart.dat", "DIM7/RedstoneEther/fmap.dat", "buildcraft/zonemap/world/r0,0.nbt" };
-        // Includes near misses of the stable patterns, which must still be snapshotted
-        String[] live = { "AE2/compass/0_0_0.dat", "AE2/settings.cfg", "buildcraft/zonemap/r0,0.nbt",
-                "betterquesting/QuestDatabase.json", "QuestLoot.json", "AE2/spawndata/nested/unrecognized.dat",
-                "AE2/spawndata-extra/0_0_0.dat", "betterquesting/backup/3.8.75-GTNH/other.json", "data/notes.txt",
-                "data/nested/villages.dat", "data/idcounts.dat", "data/villages.dat", "data/TG-SaveData.dat",
-                "DIM7/data/villages.dat", "RedstoneEther/fprop.dat", "AE2/forcedchunks.dat", "DIM7/extra/multipart.dat",
-                "DIM7/DIM7/forcedchunks.dat", "playerdata/player.dat" };
+        // Save-gated files, and everything in the folders the worker lists
+        String[] stable = { "level.dat", "level.dat_old", "forcedchunks.dat", "multipart.dat", "pocketplane.dat",
+                "labyrinth.dat", "labyrinth.dat_old", "labyrinth_v2.dat", "labyrinth_v2.dat_old", "data/villages.dat",
+                "data/Forestry.dat", "RedstoneEther/node1.dat", "RedstoneEther/dimMap.dat", "cofh/EnderFrequencies.cfg",
+                "cofh/EnderDestinations.cfg", "DIM7/level.dat", "DIM7/forcedchunks.dat", "DIM7/multipart.dat",
+                "DIM7/data/villages.dat", "DIM7/RedstoneEther/fmap.dat", "DIM7/region/r.0.0.mca_backup",
+                "AE2/spawndata/0_0_0.dat", "AE2/spawndata/nested/unrecognized.dat", "betterquesting/QuestDatabase.json",
+                "betterquesting/QuestProgress/player.json",
+                "betterquesting/backup/3.8.75-GTNH/QuestDatabase_backup_3.8.75-GTNH.json", "gtnhteams/team.json",
+                "EnderStorage/data1.dat", "backpacks/backpacks/backpack.dat", "gregtech/Pollution.0.0.dat",
+                "DIM7/gregtech/UO.0.0.dat", "DIM7/DIM7/gregtech/Pollution.0.0.dat", "buildcraft/zonemap/world/r0,0.nbt",
+                "buildcraft/zonemap/r0,0.nbt", "tempora/databases/blocks.db", "data/DistantHorizons.sqlite",
+                "DIM7/data/DistantHorizons.sqlite-shm", "opencomputers/drive/file.lua", "opencomputers/state/m.dat" };
+        // Includes near misses of the save-gated patterns, which must still be snapshotted
+        String[] live = { "AE2/compass/0_0_0.dat", "AE2/settings.cfg", "QuestLoot.json",
+                "AE2/spawndata-extra/0_0_0.dat", "data/notes.txt", "data/nested/villages.dat", "data/idcounts.dat",
+                "data/TG-SaveData.dat", "DIM7/data/idcounts.dat", "RedstoneEther/fprop.dat", "AE2/forcedchunks.dat",
+                "AE2/level.dat", "DIM7/extra/multipart.dat", "DIM7/DIM7/forcedchunks.dat", "DIM7/pocketplane.dat",
+                "cofh/other.cfg", "DIM7/cofh/EnderFrequencies.cfg", "DIM7/betterquesting/QuestDatabase.json",
+                "DIM7/tempora/blocks.db", "extra/gregtech/Pollution.0.0.dat", "DIM7/opencomputers/drive/file.lua",
+                "DIM7/playerdata/player.dat", "playerdata/nested/player.dat", "DIM7/labyrinth.dat", "labyrinth_vx.dat",
+                "labyrinth.dat.bak" };
 
         int previousLevel = ServerUtilitiesConfig.backups.compression_level;
         try {
@@ -1065,6 +1350,231 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
             }
         } finally {
             ServerUtilitiesConfig.backups.compression_level = previousLevel;
+        }
+    }
+
+    @Test
+    public void playerFiles_SavedDuringBackup_KeepTheirContentsFromBefore() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        UUID id = UUID.randomUUID();
+        String[] saved = { "playerdata/" + id + ".dat", "playerdata/Steve.baub", "playerdata/steve.thaum",
+                "stats/" + id + ".json", "NEI/players/Steve.dat", "logisticspipes/" + id + ".info",
+                "logisticspipes/names/Steve.info" };
+        String unhooked = "playerdata/" + UUID.randomUUID() + ".dat";
+        for (String name : saved) writeNamed(name);
+        writeNamed(unhooked);
+
+        ICompress spy = spy(new CommonsCompressor());
+        doAnswer(call -> {
+            Thread.sleep(10);
+            PlayerFileGuard.onPlayerSave(id, "Steve");
+            for (String name : saved) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+            // Not copied up front, so a write no hook saw is read as the worker finds it
+            Files.write(new File(world, unhooked).toPath(), new byte[] { 99 });
+            return call.callRealMethod();
+        }).when(spy).createOutputStream(any());
+
+        BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+        assertNull(result.error);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            for (String name : saved) assertArchived(zip, "saved", name, name.getBytes(StandardCharsets.UTF_8));
+            assertArchived(zip, "unhooked", unhooked, new byte[] { 99 });
+        }
+        assertEquals(entries(new String[] { unhooked }), result.changedFiles);
+        assertEquals(saved.length, result.playerFilesCopiedBeforeWrite);
+        assertEquals(Collections.emptyList(), result.writtenFiles);
+
+        // The hooks do nothing once the backup has ended
+        PlayerFileGuard.onPlayerSave(id, "Steve");
+    }
+
+    @Test
+    public void snapshotFiles_FilesReadLiveThatChange_AreReported() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        // Covers how zone maps are read when backups include them
+        options.excludeZoneMaps = false;
+        // Player files are copied before every write the hooks see, so this one was written without them
+        String[] reported = { "level.dat", "data/villages.dat", "betterquesting/QuestDatabase.json",
+                "playerdata/player.dat" };
+        String[] quiet = { "buildcraft/zonemap/world/r0,0.nbt", "DIM7/region/r.0.0.mca",
+                "opencomputers/state/0/1.2/screen_buffer" };
+        String tempora = "tempora/databases/blocks.db";
+        String[] live = { "DIM7/data/DistantHorizons.sqlite-wal", "opencomputers/drive/init.lua" };
+        for (String name : reported) writeNamed(name);
+        for (String name : quiet) writeNamed(name);
+        for (String name : live) writeNamed(name);
+        writeNamed(tempora);
+
+        for (boolean excludeTempora : new boolean[] { false, true }) {
+            options.excludedBackupFiles = excludeTempora
+                    ? Collections
+                            .singletonList(FileUtils.getRelativePath(world.getParentFile()) + "/$WORLDNAME/tempora/**")
+                    : Collections.emptyList();
+            ICompress spy = spy(new CommonsCompressor());
+            doAnswer(call -> {
+                Thread.sleep(10);
+                for (String name : reported) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+                for (String name : quiet) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+                for (String name : live) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+                Files.write(new File(world, tempora).toPath(), new byte[] { 99 });
+                return call.callRealMethod();
+            }).when(spy).createOutputStream(any());
+
+            BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+            assertNull(result.error);
+            assertEquals(entries(reported), sorted(result.changedFiles));
+            List<String> expectedLive = new ArrayList<>(Arrays.asList(live));
+            if (!excludeTempora) expectedLive.add(tempora);
+            assertEquals(entries(expectedLive.toArray(new String[0])), sorted(result.liveFilesChanged));
+        }
+
+        // Nothing written during the backup
+        options.excludedBackupFiles = Collections.emptyList();
+        BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+        assertNull(result.error);
+        assertEquals(Collections.emptyList(), result.changedFiles);
+        assertEquals(Collections.emptyList(), result.liveFilesChanged);
+        assertFalse(
+                "The file that reads the storage's clock is removed",
+                Arrays.stream(world.list()).anyMatch(name -> name.startsWith(".serverutilities-clock-")));
+    }
+
+    @Test
+    public void upFrontCopies_WrittenDuringBackup_AreListedButNotReported() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        String[] written = { "data/idcounts.dat", "AE2/compass/0_0_0.dat", "AE2/settings.cfg" };
+        String deleted = "QuestLoot.json";
+        String untouched = "DIM7/data/idcounts.dat";
+        for (String name : written) writeNamed(name);
+        writeNamed(deleted);
+        writeNamed(untouched);
+
+        ICompress spy = spy(new CommonsCompressor());
+        doAnswer(call -> {
+            Thread.sleep(10);
+            for (String name : written) Files.write(new File(world, name).toPath(), new byte[] { 99 });
+            Files.delete(new File(world, deleted).toPath());
+            return call.callRealMethod();
+        }).when(spy).createOutputStream(any());
+
+        BackupResult.Save result = new BackupRoutine(universe, options, () -> spy).save();
+        assertNull(result.error);
+        List<String> expected = new ArrayList<>(Arrays.asList(written));
+        expected.add(deleted);
+        assertEquals(entries(expected.toArray(new String[0])), sorted(result.writtenFiles));
+        assertEquals(Collections.emptyList(), result.changedFiles);
+        assertEquals(Collections.emptyList(), result.deletedFiles);
+        try (ZipFile zip = new ZipFile(result.destination)) {
+            for (String name : written) assertArchived(zip, "written", name, name.getBytes(StandardCharsets.UTF_8));
+            assertArchived(zip, "deleted", deleted, deleted.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void zoneMaps_LeftOutUnlessIncluded() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.world = world;
+        String[] zoneMaps = { "buildcraft/zonemap/world/r0,0.nbt", "buildcraft/zonemap/DIM-1/r0,0.nbt" };
+        String[] kept = { "buildcraft/other/r0,0.nbt", "DIM7/buildcraft/zonemap/world/r0,0.nbt" };
+        for (String name : zoneMaps) writeNamed(name);
+        for (String name : kept) writeNamed(name);
+
+        for (boolean deferred : new boolean[] { false, true }) {
+            for (boolean exclude : new boolean[] { false, true }) {
+                String label = (deferred ? "deferred" : "listed") + (exclude ? ", excluded" : ", included");
+                options.useSeparateThread = deferred;
+                options.excludeZoneMaps = exclude;
+                BackupResult.Save result = new BackupRoutine(universe, options, CommonsCompressor::new).save();
+                assertNull(label, result.error);
+                try (ZipFile zip = new ZipFile(result.destination)) {
+                    for (String name : kept) assertArchived(zip, label, name, name.getBytes(StandardCharsets.UTF_8));
+                    for (String name : zoneMaps) {
+                        String entry = FileUtils.getRelativePath(new File(world, name));
+                        if (exclude) assertNull(label, zip.getEntry(entry));
+                        else assertArchived(zip, label, name, name.getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    public void nameFolders_NamesFoldersLargestFirstAndLoneFilesByName() {
+        assertEquals(
+                "w/b/ (3 files), w/a/ (2 files), w/c.dat, w/d/e.dat",
+                BackupRoutine.nameFolders(
+                        Arrays.asList("w/a/1", "w/d/e.dat", "w/b/1", "w/a/2", "w/b/2", "w/c.dat", "w/b/3")));
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 12; i++) many.add("w/f" + i + "/a.dat");
+        many.add("w/x/1");
+        many.add("w/x/2");
+        String named = BackupRoutine.nameFolders(many);
+        assertTrue(named, named.startsWith("w/x/ (2 files), w/f0/a.dat, "));
+        assertTrue(named, named.endsWith(", ..."));
+    }
+
+    private List<String> entries(String[] names) {
+        List<String> entries = new ArrayList<>();
+        for (String name : names) entries.add(FileUtils.getRelativePath(new File(world, name)));
+        return sorted(entries);
+    }
+
+    private static List<String> sorted(List<String> list) {
+        List<String> sorted = new ArrayList<>(list);
+        Collections.sort(sorted);
+        return sorted;
+    }
+
+    @Test(timeout = 60_000)
+    public void save_LeavesTheSavesQueuedWritesToTheWorker() throws Exception {
+        options.snapshotMetaFiles = true;
+        options.useSeparateThread = true;
+        options.world = world;
+        writeNamed("data/villages.dat");
+        writeNamed("labyrinth.dat");
+        // Left behind by a save that never finished
+        writeNamed("data/.villages.dat-1.tmp");
+
+        // Stands in for the writes a save queued, still pending when the server thread is done
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ThreadedFileIOBase.threadedIOInstance.queueIO(() -> {
+            writing.countDown();
+            try {
+                if (!release.await(20, TimeUnit.SECONDS)) return false;
+                Files.write(new File(world, "data/villages.dat").toPath(), new byte[] { 2 });
+                Files.write(new File(world, "labyrinth.dat").toPath(), new byte[] { 3 });
+                Files.write(new File(world, "data/created.dat").toPath(), new byte[] { 4 });
+            } catch (InterruptedException | IOException e) {
+                throw new AssertionError(e);
+            }
+            return false;
+        });
+        assertTrue(writing.await(10, TimeUnit.SECONDS));
+
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            CompletableFuture<BackupResult.Save> saving;
+            try {
+                saving = new BackupRoutine(universe, options).save(worker);
+                assertFalse("The worker waits for the queued writes", saving.isDone());
+            } finally {
+                release.countDown();
+            }
+            BackupResult.Save result = saving.get(30, TimeUnit.SECONDS);
+            assertNull(result.error);
+
+            try (ZipFile zip = new ZipFile(result.destination)) {
+                assertArchived(zip, "rewritten", "data/villages.dat", new byte[] { 2 });
+                assertArchived(zip, "rewritten", "labyrinth.dat", new byte[] { 3 });
+                assertArchived(zip, "created", "data/created.dat", new byte[] { 4 });
+                assertNull(zip.getEntry(FileUtils.getRelativePath(new File(world, "data/.villages.dat-1.tmp"))));
+            }
+        } finally {
+            worker.shutdownNow();
         }
     }
 
@@ -1138,7 +1648,7 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
         byte[] expected = new byte[4097];
         new Random(23).nextBytes(expected);
         Files.write(payload.toPath(), new byte[] { expected[0] });
-        mockCandidates(payload);
+        mockCandidates(payload, levelDat());
 
         // NTFS can still report the original one-byte size until this writer closes
         BackupResult.Save result;

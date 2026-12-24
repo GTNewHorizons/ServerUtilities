@@ -3,7 +3,6 @@ package serverutils.lib.util.compression;
 import static serverutils.ServerUtilitiesConfig.backups;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.zip.ZipEntry;
@@ -59,10 +58,11 @@ public class CommonsCompressor implements ICompress {
 
     @Override
     public void addFileToArchive(File file, String name) throws IOException {
-        ArchiveEntry entry = output.createArchiveEntry(file, name);
-        output.putArchiveEntry(entry);
-        try (FileInputStream fis = new FileInputStream(file)) {
-            ICompress.copyInterruptibly(fis, output);
+        // Opened before the entry starts, so a missing file leaves the archive untouched
+        try (InputStream input = ICompress.openForReading(file)) {
+            ArchiveEntry entry = output.createArchiveEntry(file, name);
+            output.putArchiveEntry(entry);
+            ICompress.copyInterruptibly(input, output);
         }
         output.closeArchiveEntry();
     }

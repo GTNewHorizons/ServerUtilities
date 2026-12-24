@@ -246,7 +246,7 @@ public class ForgePlayer implements INBTSerializable<NBTTagCompound>, Comparable
 
                 sendTeamJoinEvent = true;
             } else {
-                String id = getName().toLowerCase();
+                String id = StringUtils.getID(getName(), StringUtils.FLAG_ID_DEFAULTS);
 
                 if (universe.getTeam(id).isValid()) {
                     id = StringUtils.fromUUID(getId());

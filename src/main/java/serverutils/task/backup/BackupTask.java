@@ -4,11 +4,13 @@ import static serverutils.ServerUtilitiesConfig.backups;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.function.IntSupplier;
 
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
 
 import serverutils.ServerUtilities;
+import serverutils.lib.OtherMods;
 import serverutils.lib.data.Universe;
 import serverutils.lib.math.Ticks;
 import serverutils.task.Task;
@@ -19,6 +21,16 @@ public class BackupTask extends Task {
     private static volatile Instant pausedUntil = null;
     static Clock clock = Clock.systemUTC();
 
+    private static final int VANILLA_AUTOSAVE_INTERVAL = 900;
+    /** The longest autosave interval, in ticks, that a scheduled backup waits for. */
+    private static final int MAX_AUTOSAVE_WAIT = 5 * 60 * 20;
+    static IntSupplier autosaveInterval = BackupTask::readAutosaveInterval;
+
+    /** A scheduled backup waiting for the next autosave, so it can use that save instead of saving again. */
+    private static BackupRoutine waiting;
+    private static int waitingSince;
+    private static int waitTicks;
+
     public BackupTask() {
         super(Ticks.getFromMillis(BackupDuration.parse(BackupDuration.normalizeTimer(backups.backup_timer))));
         if (getNextTime() < 0) throw new IllegalArgumentException("backup_timer exceeds scheduling range");
@@ -26,24 +38,65 @@ public class BackupTask extends Task {
 
     @Override
     public void execute(Universe universe) {
-        if (!backups.enable_backups) return;
+        MinecraftServer server = universe.server;
+        if (!isDue(server)) return;
+
+        // The backup already waiting covers this run. Replacing it would push back its fallback start every time.
+        if (waiting != null) return;
+
+        BackupRoutine routine = new BackupRoutine(universe, BackupRoutine.Options.fromConfig());
+        int interval = autosaveInterval.getAsInt();
+        if (interval > 0 && interval <= MAX_AUTOSAVE_WAIT) {
+            waiting = routine;
+            waitingSince = server.getTickCounter();
+            waitTicks = interval;
+        } else {
+            start(routine);
+        }
+    }
+
+    /**
+     * Whether a scheduled backup should run now. Checked again when a waiting backup starts, since a manual backup
+     * meanwhile may already have covered the players' activity.
+     */
+    private static boolean isDue(MinecraftServer server) {
+        if (!backups.enable_backups) return false;
 
         if (isPaused()) {
             ServerUtilities.LOGGER.debug("Backup skipped, because it's currently paused.");
-            return;
+            return false;
         }
 
-        MinecraftServer server = universe.server;
         if (hasOnlinePlayers(server)) lastPlayerActivity = Instant.now();
+        return !backups.need_online_players || lastPlayerActivity.isAfter(BackupRoutine.getLastSuccessTime());
+    }
 
-        if (backups.need_online_players && !lastPlayerActivity.isAfter(BackupRoutine.getLastSuccessTime())) {
-            return;
-        }
+    /** Called on the server thread right after the autosave has saved the players and worlds. */
+    public static void onAutosave(MinecraftServer server) {
+        BackupRoutine routine = waiting;
+        if (routine == null) return;
+        waiting = null;
+        if (!isDue(server)) return;
+        routine.startAfterAutosave();
+        start(routine);
+    }
 
-        BackupRoutine.Options options = BackupRoutine.Options.fromConfig();
+    /** Starts the waiting backup without the autosave if it hasn't come in time, as when a mod disables it. */
+    public static void tick(MinecraftServer server) {
+        BackupRoutine routine = waiting;
+        if (routine == null || server.getTickCounter() - waitingSince <= waitTicks) return;
+        waiting = null;
+        if (!isDue(server)) return;
+        ServerUtilities.LOGGER.info("No autosave within {} ticks, starting the scheduled backup without it", waitTicks);
+        start(routine);
+    }
 
-        BackupRoutine routine = new BackupRoutine(universe, options);
+    public static void cancelWaiting() {
+        waiting = null;
+    }
 
+    private static void start(BackupRoutine routine) {
+        if (!backups.enable_backups || isPaused()) return;
         if (!BackupCoordinator.startBackup(routine)) {
             if (BackupCoordinator.hasAbandonedBackup()) {
                 // Can last until restart if the worker is stuck, so this must not go unnoticed
@@ -55,11 +108,21 @@ public class BackupTask extends Task {
         }
     }
 
+    private static int readAutosaveInterval() {
+        if (!OtherMods.isHodgepodgeLoaded()) return VANILLA_AUTOSAVE_INTERVAL;
+        try {
+            return Class.forName("com.mitchej123.hodgepodge.config.TweaksConfig").getField("autoSaveInterval")
+                    .getInt(null);
+        } catch (ReflectiveOperationException e) {
+            return VANILLA_AUTOSAVE_INTERVAL;
+        }
+    }
+
     public static void newPlayerActivity() {
         lastPlayerActivity = Instant.now();
     }
 
-    private boolean hasOnlinePlayers(MinecraftServer server) {
+    private static boolean hasOnlinePlayers(MinecraftServer server) {
         return !server.getConfigurationManager().playerEntityList.isEmpty();
     }
 
