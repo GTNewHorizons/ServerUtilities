@@ -40,6 +40,7 @@ import com.google.gson.JsonPrimitive;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufInputStream;
+import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.EncoderException;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -139,8 +140,20 @@ public class DataIn {
         return byteBuf.readDouble();
     }
 
+    /**
+     * Every collection value and map entry takes at least one byte. Nested collections can each claim the whole packet,
+     * so do not allocate from this size.
+     */
+    private int checkSize(int size) {
+        if (size < 0 || size > byteBuf.readableBytes()) {
+            throw new DecoderException("Invalid size: " + size);
+        }
+
+        return size;
+    }
+
     public String readString() {
-        int s = readVarInt();
+        int s = checkSize(readVarInt());
 
         if (s == 0) {
             return "";
@@ -162,7 +175,7 @@ public class DataIn {
             return collection == null ? Collections.emptyList() : collection;
         }
 
-        int size = Math.abs(num);
+        int size = checkSize(Math.abs(num));
 
         if (collection == null) {
             boolean list = num > 0;
@@ -172,7 +185,7 @@ public class DataIn {
                         : Collections.singleton(deserializer.read(this));
             }
 
-            collection = list ? new ArrayList<>(size) : new HashSet<>(size);
+            collection = list ? new ArrayList<>() : new HashSet<>();
         }
 
         while (--size >= 0) {
@@ -198,15 +211,15 @@ public class DataIn {
             return map == null ? Collections.emptyMap() : map;
         }
 
-        int size = Math.abs(num);
+        int size = checkSize(Math.abs(num));
 
         if (map == null) {
             boolean linked = num < 0;
 
             if (keyDeserializer == INT) {
-                map = CommonUtils.cast(linked ? new HashMap<>(size) : new Int2ObjectOpenHashMap<V>(size));
+                map = CommonUtils.cast(linked ? new HashMap<>() : new Int2ObjectOpenHashMap<V>());
             } else {
-                map = linked ? new LinkedHashMap<>(size) : new HashMap<>(size);
+                map = linked ? new LinkedHashMap<>() : new HashMap<>();
             }
         }
 

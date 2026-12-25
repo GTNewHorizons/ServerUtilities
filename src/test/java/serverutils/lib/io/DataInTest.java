@@ -2,6 +2,15 @@ package serverutils.lib.io;
 
 import static org.junit.Assert.*;
 
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
 import net.minecraft.nbt.NBTBase;
 import net.minecraft.nbt.NBTTagByte;
 import net.minecraft.nbt.NBTTagCompound;
@@ -13,6 +22,7 @@ import org.junit.Test;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.DecoderException;
 
 public class DataInTest {
 
@@ -70,5 +80,63 @@ public class DataInTest {
         buffer.writeByte(0).writeInt(1_000_000);
         buffer.writeByte(0);
         assertThrows(RuntimeException.class, in::readNBT);
+    }
+
+    @Test
+    public void stringsAreKept() {
+        for (String s : new String[] { "", "a", "\u00e9\u4e2d", String.join("", Collections.nCopies(40_000, "ab")) }) {
+            out.writeString(s);
+            assertEquals(s, in.readString());
+        }
+        assertFalse(buffer.isReadable());
+    }
+
+    @Test
+    public void collectionsAreKept() {
+        for (int size : new int[] { 0, 1, 2, 1000 }) {
+            // Empty strings take a single byte each
+            List<String> list = Collections.nCopies(size, "");
+            out.writeCollection(list, DataOut.STRING);
+            assertEquals(list, in.readCollection(DataIn.STRING));
+        }
+        Collection<String> set = new HashSet<>(Arrays.asList("a", "b", "c"));
+        out.writeCollection(set, DataOut.STRING);
+        assertEquals(set, in.readCollection(DataIn.STRING));
+        assertFalse(buffer.isReadable());
+    }
+
+    @Test
+    public void mapsAreKept() {
+        Map<String, String> linked = new LinkedHashMap<>();
+        Map<Integer, String> ints = new LinkedHashMap<>();
+        for (int i = 0; i < 1000; i++) {
+            linked.put(Integer.toString(i), "");
+            ints.put(i, "");
+        }
+        out.writeMap(linked, DataOut.STRING, DataOut.STRING);
+        Map<String, String> read = in.readMap(DataIn.STRING, DataIn.STRING);
+        assertEquals(linked, read);
+        assertArrayEquals(linked.keySet().toArray(), read.keySet().toArray());
+
+        out.writeMap(new HashMap<>(ints), DataOut.INT, DataOut.STRING);
+        assertEquals(ints, in.readMap(DataIn.INT, DataIn.STRING));
+        assertFalse(buffer.isReadable());
+    }
+
+    @Test
+    public void sizesCannotExceedThePacket() {
+        for (int size : new int[] { 9, 1_000_000, -1_000_000, Integer.MIN_VALUE }) {
+            assertRejected(size, in::readString);
+            assertRejected(size, () -> in.readCollection(DataIn.STRING));
+            assertRejected(size, () -> in.readMap(DataIn.STRING, DataIn.STRING));
+            assertRejected(size, () -> in.readMap(DataIn.INT, DataIn.STRING));
+        }
+    }
+
+    private void assertRejected(int size, Runnable read) {
+        buffer.clear();
+        out.writeVarInt(size);
+        out.writeLong(0);
+        assertThrows(DecoderException.class, read::run);
     }
 }
