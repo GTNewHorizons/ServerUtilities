@@ -7,7 +7,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.net.Proxy;
-import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -16,9 +15,7 @@ import java.util.List;
 
 import javax.annotation.Nullable;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.IResource;
-import net.minecraft.util.ResourceLocation;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
@@ -59,34 +56,6 @@ public abstract class DataReader {
 
     public static StreamDataReader get(InputStream stream) {
         return new StreamDataReader(stream);
-    }
-
-    public static DataReader get(URI uri, Proxy proxy) {
-        switch (uri.getScheme()) {
-            case "http":
-            case "https":
-                try {
-                    return get(uri.toURL(), "", proxy);
-                } catch (Exception ex) {
-                    ex.printStackTrace();
-                }
-            case "file":
-                return get(new File(uri.getPath()));
-            case "string":
-                return get(uri.getPath());
-            case "mcresource":
-                return getMCResource(uri);
-        }
-
-        throw new IllegalArgumentException("Unknown URI scheme: " + uri.getScheme() + "!");
-    }
-
-    private static DataReader getMCResource(URI uri) {
-        try {
-            return get(Minecraft.getMinecraft().getResourceManager().getResource(new ResourceLocation(uri.getPath())));
-        } catch (Throwable ex) {
-            throw new IllegalArgumentException("Failed to load minecraft resource: " + uri.getPath() + "!");
-        }
     }
 
     public boolean canRead() {
