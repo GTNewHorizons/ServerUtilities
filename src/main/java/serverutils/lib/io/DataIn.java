@@ -87,6 +87,10 @@ public class DataIn {
         return byteBuf.readerIndex();
     }
 
+    public int readableBytes() {
+        return byteBuf.readableBytes();
+    }
+
     public boolean isReadable() {
         return byteBuf.isReadable();
     }
@@ -251,7 +255,9 @@ public class DataIn {
         byteBuf.readerIndex(i);
 
         try {
-            return CompressedStreamTools.func_152456_a(new ByteBufInputStream(byteBuf), NBTSizeTracker.field_152451_a); // read
+            // Valid tags count for about 5 bytes per byte read at most
+            NBTSizeTracker sizeTracker = new NBTSizeTracker(byteBuf.readableBytes() * 16L);
+            return CompressedStreamTools.func_152456_a(new ByteBufInputStream(byteBuf), sizeTracker); // read
         } catch (IOException ex) {
             throw new EncoderException(ex);
         }

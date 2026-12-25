@@ -15,6 +15,7 @@ import net.minecraftforge.common.util.Constants;
 
 import com.google.gson.JsonElement;
 
+import io.netty.handler.codec.DecoderException;
 import serverutils.lib.data.ServerUtilitiesAPI;
 import serverutils.lib.gui.IOpenableGui;
 import serverutils.lib.gui.misc.GuiEditConfigList;
@@ -114,13 +115,19 @@ public class ConfigList<T extends ConfigValue> extends ConfigValue implements It
     @Override
     public void readData(DataIn data) {
         list.clear();
-        type = (T) ServerUtilitiesAPI.createConfigValueFromId(data.readString());
+        String typeId = data.readString();
+        type = (T) ServerUtilitiesAPI.createConfigValueFromId(typeId);
         type.readData(data);
         distinct = data.readBoolean();
         int s = data.readVarInt();
 
+        // Every value except null takes at least one byte
+        if (s > (type == ConfigNull.INSTANCE ? 0 : data.readableBytes())) {
+            throw new DecoderException("Invalid list size: " + s);
+        }
+
         while (--s >= 0) {
-            ConfigValue v = type.copy();
+            ConfigValue v = ServerUtilitiesAPI.createConfigValueFromId(typeId);
             v.readData(data);
             list.add((T) v);
         }
