@@ -1,6 +1,5 @@
 package serverutils.lib.icon;
 
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -216,12 +215,6 @@ public abstract class Icon implements Drawable {
                     return ItemIcon.getItemIcon(ida[1]);
                 case "bullet":
                     return new BulletIcon().withColor(Color4I.fromString(ida[1]));
-                case "http":
-                case "https":
-                case "file":
-                    try {
-                        return new URLImageIcon(new URI(id));
-                    } catch (Exception ex) {}
                 case "player":
                     return new PlayerHeadIcon(StringUtils.fromString(ida[1]));
                 case "hollow_rectangle":
