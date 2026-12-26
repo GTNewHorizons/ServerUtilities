@@ -120,7 +120,7 @@ team_config.serverutilities.free_to_join.tooltip=N'importe qui peut rejoindre sa
 # Teams
 serverutilities.lang.team.created=Équipe '%s' créée
 serverutilities.lang.team.id_already_exists=Cet ID est déjà enregistré !
-serverutilities.lang.team.id_invalid=L'ID peut seulement contenir certains caractères comme a-z, _ et | !
+serverutilities.lang.team.id_invalid=L'ID peut seulement contenir les caractères a-z (minuscules), 0-9 et _ !
 serverutilities.lang.team.deleted=Équipe '%s' supprimée
 serverutilities.lang.team.invited=%s a été invité pour rejoindre '%s'
 serverutilities.lang.team.invited_you=Vous avez été invité à rejoindre '%s' par %s

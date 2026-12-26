@@ -114,13 +114,15 @@ public class ConfigList<T extends ConfigValue> extends ConfigValue implements It
     @Override
     public void readData(DataIn data) {
         list.clear();
-        type = (T) ServerUtilitiesAPI.createConfigValueFromId(data.readString());
+        String id = data.readString();
+        type = (T) ServerUtilitiesAPI.createConfigValueFromId(id);
         type.readData(data);
         distinct = data.readBoolean();
         int s = data.readVarInt();
 
-        while (--s >= 0) {
-            ConfigValue v = type.copy();
+        // Null values have no data and can't be added
+        while (--s >= 0 && !type.isNull()) {
+            ConfigValue v = ServerUtilitiesAPI.createConfigValueFromId(id);
             v.readData(data);
             list.add((T) v);
         }

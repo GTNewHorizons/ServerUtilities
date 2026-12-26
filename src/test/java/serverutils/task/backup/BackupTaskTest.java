@@ -38,7 +38,7 @@ public class BackupTaskTest extends BackupFixtures.Tests {
         BackupFixtures.setStatic(BackupTask.class, "pausedUntil", null);
         BackupFixtures.setStatic(BackupRoutine.class, "lastSuccessfulBackup", Instant.MIN);
 
-        task = new BackupTask();
+        task = new BackupTask(universe);
         BackupTask.cancelWaiting();
         previousInterval = BackupTask.autosaveInterval;
         BackupTask.autosaveInterval = () -> 900;

@@ -17,6 +17,7 @@ import serverutils.task.Task;
 
 public class BackupTask extends Task {
 
+    private static final long SP_PAUSE_GAP_MILLIS = 1000L;
     private static Instant lastPlayerActivity = Instant.MIN;
     private static volatile Instant pausedUntil = null;
     static Clock clock = Clock.systemUTC();
@@ -31,9 +32,28 @@ public class BackupTask extends Task {
     private static int waitingSince;
     private static int waitTicks;
 
-    public BackupTask() {
-        super(Ticks.getFromMillis(BackupDuration.parse(BackupDuration.normalizeTimer(backups.backup_timer))));
+    private final boolean integratedServer;
+    private long lastCheckMillis;
+
+    public BackupTask(Universe universe) {
+        super(
+                clock.millis(),
+                Ticks.getFromMillis(BackupDuration.parse(BackupDuration.normalizeTimer(backups.backup_timer))),
+                true);
         if (getNextTime() < 0) throw new IllegalArgumentException("backup_timer exceeds scheduling range");
+        integratedServer = !universe.server.isDedicatedServer();
+        lastCheckMillis = clock.millis();
+    }
+
+    @Override
+    public boolean isComplete(Universe universe) {
+        final long now = clock.millis();
+        if (integratedServer) {
+            final long gap = now - lastCheckMillis;
+            if (gap > SP_PAUSE_GAP_MILLIS) nextTime += gap;
+        }
+        lastCheckMillis = now;
+        return now >= nextTime;
     }
 
     @Override

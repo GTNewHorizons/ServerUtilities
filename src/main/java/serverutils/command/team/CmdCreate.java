@@ -37,7 +37,7 @@ public class CmdCreate extends CmdBase {
     }
 
     private static boolean isValidChar(char c) {
-        return c == '_' || c == '|' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
     }
 
     @Override

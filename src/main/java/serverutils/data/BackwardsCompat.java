@@ -98,10 +98,19 @@ public class BackwardsCompat {
                     if (p != null) {
                         // If player exists in the ClaimedChunks.json file, create a team for them
                         if (p.team.type == TeamType.NONE) {
+                            String id = StringUtils.getID(p.getName(), StringUtils.FLAG_ID_DEFAULTS);
+                            if (universe.getTeam(id).isValid()) {
+                                id = StringUtils.fromUUID(p.getId());
+                                if (universe.getTeam(id).isValid()) {
+                                    ServerUtilities.LOGGER
+                                            .warn("Skipping claimed chunks of {}, no team ID available", p.getName());
+                                    continue;
+                                }
+                            }
                             ForgeTeam team = new ForgeTeam(
                                     universe,
                                     universe.generateTeamUID((short) 0),
-                                    p.getName(),
+                                    id,
                                     TeamType.PLAYER);
                             team.owner = p;
                             team.setColor(EnumTeamColor.NAME_MAP.getRandom(universe.world.rand));

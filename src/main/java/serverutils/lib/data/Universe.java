@@ -689,17 +689,7 @@ public class Universe {
     public ForgeTeam getTeam(String id) {
         if (id.isEmpty()) {
             return noneTeam;
-        } else if (id.length() == 4) {
-            try {
-                ForgeTeam team = getTeam(Integer.valueOf(id, 16).shortValue());
-
-                if (team.isValid()) {
-                    return team;
-                }
-            } catch (Exception ex) {}
-        }
-
-        if (id.equals("fakeplayer")) {
+        } else if (id.equals("fakeplayer")) {
             return fakePlayerTeam;
         }
 
@@ -707,6 +697,16 @@ public class Universe {
 
         if (team != null) {
             return team;
+        }
+
+        if (id.length() == 4) {
+            try {
+                team = getTeam(Integer.valueOf(id, 16).shortValue());
+
+                if (team.isValid()) {
+                    return team;
+                }
+            } catch (Exception ex) {}
         }
 
         ForgePlayer player = getPlayer(id);
