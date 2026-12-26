@@ -20,6 +20,10 @@ public final class WorldFile {
     public final String dimension;
 
     long listedModified = -1;
+    /** The modification time of the version the backup copied up front, read as {@link #currentMtime()} reads it. */
+    long copiedModified = -1;
+    /** Set when {@link #relativePath} is relative to the world folder, as a world-relative scan lists it. */
+    boolean worldRelative;
 
     public WorldFile(@Nullable String dimension, String relativePath, File backing, Kind kind) {
         this.dimension = dimension;
@@ -50,11 +54,24 @@ public final class WorldFile {
     }
 
     private static String relativize(File root, File location) {
+        // A listed file's path starts with its root's, which spares the far slower Path.relativize
+        String rootPath = root.getPath();
+        String path = location.getPath();
+        int start = rootPath.endsWith(File.separator) ? rootPath.length() : rootPath.length() + 1;
+        if (path.length() > start && path.startsWith(rootPath) && path.charAt(start - 1) == File.separatorChar) {
+            return path.substring(start).replace('\\', '/');
+        }
         return root.toPath().relativize(location.toPath()).toString().replace('\\', '/');
     }
 
     public String name() {
         return backing.getName();
+    }
+
+    /** The path below the world folder with / separators, or null when it isn't known without a lookup. */
+    @Nullable
+    String worldPath() {
+        return worldRelative ? relativePath : null;
     }
 
     public boolean isRegionFile() {

@@ -5,15 +5,20 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -23,6 +28,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.world.MinecraftException;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldProvider;
@@ -51,6 +57,7 @@ public class BackupRoutineWorldSavingTest {
     @After
     public void afterEach() {
         BackupRoutine.resumeWorldSaving();
+        BackupRoutine.clearDeferredUnloads();
     }
 
     private void suspend(Object owner) throws MinecraftException {
@@ -215,6 +222,36 @@ public class BackupRoutineWorldSavingTest {
     }
 
     @Test
+    public void savingFrozen_OnlyAfterTheBackupsOwnSaveUntilResume() throws MinecraftException {
+        doAnswer(invocation -> {
+            // The suspending save writes world data itself, so it must not be held back
+            assertFalse(BackupRoutine.isSavingFrozen());
+            assertFalse(BackupRoutine.holdDirectSave());
+            return null;
+        }).when(world).saveAllChunks(true, null);
+        assertFalse(BackupRoutine.isSavingFrozen());
+
+        suspend(owner);
+        verify(world).saveAllChunks(true, null);
+        assertTrue(BackupRoutine.isSavingFrozen());
+        assertTrue(BackupRoutine.holdDirectSave());
+
+        BackupRoutine.resumeWorldSaving(new Object());
+        assertTrue("Only the owner resumes", BackupRoutine.isSavingFrozen());
+        BackupRoutine.resumeWorldSaving(owner);
+        assertFalse(BackupRoutine.isSavingFrozen());
+        assertFalse(BackupRoutine.holdDirectSave());
+    }
+
+    @Test
+    public void savingFrozen_WhenSaveFails_StaysOff() throws MinecraftException {
+        doThrow(new MinecraftException("save failed")).when(world).saveAllChunks(true, null);
+
+        assertThrows(MinecraftException.class, () -> suspend(owner));
+        assertFalse(BackupRoutine.isSavingFrozen());
+    }
+
+    @Test
     public void suspendWorldSaving_WhenSaveFails_RestoresBeforeThrowing() throws MinecraftException {
         world.levelSaving = false;
         MinecraftException failure = new MinecraftException("save failed");
@@ -275,5 +312,105 @@ public class BackupRoutineWorldSavingTest {
 
         assertFalse(world.levelSaving);
         assertFalse(BackupRoutine.isWorldSavingSuspended());
+    }
+
+    private static WorldServer worldWithPlayers(int players) throws ReflectiveOperationException {
+        WorldServer mock = mockWorld(false);
+        mock.playerEntities = new ArrayList<>();
+        for (int i = 0; i < players; i++) mock.playerEntities.add(mock(EntityPlayer.class));
+        return mock;
+    }
+
+    @Test
+    public void deferUnloads_WhileSuspended_HoldsUnloadsUntilResume() throws Exception {
+        Map<Integer, WorldServer> worlds = new HashMap<>();
+        worlds.put(1, worldWithPlayers(0));
+        worlds.put(7, worldWithPlayers(0));
+        List<Integer> queue = new ArrayList<>(Arrays.asList(1, 7));
+
+        suspend(owner);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        assertTrue(queue.isEmpty());
+        queue.add(1);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        assertTrue(queue.isEmpty());
+
+        BackupRoutine.resumeWorldSaving(owner);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        assertEquals(Arrays.asList(1, 7), queue);
+
+        queue.clear();
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        assertTrue("Each held unload is queued once", queue.isEmpty());
+    }
+
+    @Test
+    public void deferUnloads_AfterResume_SkipsWorldsUnloadedOrWithPlayers() throws Exception {
+        Map<Integer, WorldServer> worlds = new HashMap<>();
+        worlds.put(1, worldWithPlayers(1));
+        worlds.put(3, worldWithPlayers(0));
+        worlds.put(4, worldWithPlayers(0));
+        List<Integer> queue = new ArrayList<>(Arrays.asList(1, 2, 3, 4));
+
+        suspend(owner);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+        BackupRoutine.resumeWorldSaving(owner);
+        queue.add(4);
+        BackupRoutine.deferUnloads(queue, worlds::get);
+
+        assertEquals(Arrays.asList(4, 3), queue);
+    }
+
+    @Test
+    public void deferUnloads_WhenNotSuspended_LeavesTheQueue() throws Exception {
+        List<Integer> queue = new ArrayList<>(Arrays.asList(5));
+
+        BackupRoutine.deferUnloads(queue, id -> { throw new AssertionError("Nothing held to look up"); });
+
+        assertEquals(Arrays.asList(5), queue);
+    }
+
+    @Test
+    public void clearDeferredUnloads_ForgetsHeldUnloads() throws Exception {
+        WorldServer empty = worldWithPlayers(0);
+        List<Integer> queue = new ArrayList<>(Arrays.asList(5));
+        suspend(owner);
+        BackupRoutine.deferUnloads(queue, id -> empty);
+        BackupRoutine.resumeWorldSaving(owner);
+
+        BackupRoutine.clearDeferredUnloads();
+        BackupRoutine.deferUnloads(queue, id -> empty);
+
+        assertTrue(queue.isEmpty());
+    }
+
+    @Test
+    public void suspendWorldSaving_AfterAutosave_SavesOnlyWorldsWithSavingOff() throws Exception {
+        WorldServer savedOff = mockWorld(true);
+
+        int saved = BackupRoutine.suspendWorldSaving(owner, new WorldServer[] { world, savedOff, null }, true);
+
+        assertEquals(1, saved);
+        verify(world, never()).saveAllChunks(anyBoolean(), any());
+        verify(world).checkSessionLock();
+        verify(savedOff).saveAllChunks(true, null);
+        assertTrue(world.levelSaving);
+        assertTrue(savedOff.levelSaving);
+
+        BackupRoutine.resumeWorldSaving(owner);
+        assertFalse(world.levelSaving);
+        assertTrue(savedOff.levelSaving);
+    }
+
+    @Test
+    public void suspendWorldSaving_AfterAutosave_WhenTheSessionLockIsLost_Throws() throws Exception {
+        doThrow(new MinecraftException("lost")).when(world).checkSessionLock();
+
+        assertThrows(
+                MinecraftException.class,
+                () -> BackupRoutine.suspendWorldSaving(owner, new WorldServer[] { world }, true));
+
+        assertFalse(BackupRoutine.isWorldSavingSuspended());
+        assertFalse(world.levelSaving);
     }
 }

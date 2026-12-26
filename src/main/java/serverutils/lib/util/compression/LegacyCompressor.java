@@ -3,12 +3,9 @@ package serverutils.lib.util.compression;
 import static serverutils.ServerUtilitiesConfig.backups;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InterruptedIOException;
-import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -20,17 +17,13 @@ import net.minecraftforge.common.DimensionManager;
 public class LegacyCompressor implements ICompress {
 
     private ZipOutputStream output;
-    private boolean stored;
 
     @Override
     public void createOutputStream(File file) throws IOException {
         output = new ZipOutputStream(new FileOutputStream(file));
-        stored = backups.compression_level == 0;
-        if (stored) {
-            output.setMethod(ZipOutputStream.STORED);
-        } else {
-            output.setLevel(backups.compression_level);
-        }
+        // Level 0 deflates rather than STORED: java.util.zip needs a STORED file's size and CRC up front, and a file
+        // that changes between that read and the copy fails the whole archive
+        output.setLevel(backups.compression_level);
 
         File worldDir = DimensionManager.getCurrentSaveRootDirectory();
         if (worldDir != null) {
@@ -40,27 +33,10 @@ public class LegacyCompressor implements ICompress {
 
     @Override
     public void addFileToArchive(File file, String name) throws IOException {
-        ZipEntry entry = new ZipEntry(name);
-        if (stored) {
-            // java.util.zip requires size and CRC before opening a STORED entry.
-            CRC32 checksum = new CRC32();
-            long size = 0;
-            byte[] buffer = new byte[8192];
-            try (InputStream input = new FileInputStream(file)) {
-                while (true) {
-                    if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Backup cancelled");
-                    int length = input.read(buffer);
-                    if (length == -1) break;
-                    checksum.update(buffer, 0, length);
-                    size += length;
-                }
-            }
-            entry.setSize(size);
-            entry.setCrc(checksum.getValue());
-        }
-        output.putNextEntry(entry);
-        try (FileInputStream fis = new FileInputStream(file)) {
-            ICompress.copyInterruptibly(fis, output);
+        // Opened before the entry starts, so a missing file leaves the archive untouched
+        try (InputStream input = ICompress.openForReading(file)) {
+            output.putNextEntry(new ZipEntry(name));
+            ICompress.copyInterruptibly(input, output);
         }
         output.closeEntry();
     }
