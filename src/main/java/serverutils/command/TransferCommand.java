@@ -53,6 +53,10 @@ public class TransferCommand extends CommandBase {
             }
         }
 
+        if (!TransferHelper.isValidHost(hostname)) {
+            throw new WrongUsageException(getCommandUsage(sender));
+        }
+
         TransferHelper.transfer(player, hostname, port);
         sender.addChatMessage(
                 new ChatComponentText(
