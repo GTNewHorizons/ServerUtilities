@@ -40,6 +40,7 @@ import com.google.gson.JsonPrimitive;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufInputStream;
+import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.EncoderException;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -135,8 +136,17 @@ public class DataIn {
         return byteBuf.readDouble();
     }
 
+    /** Everything {@link DataOut} writes takes up at least a byte, so a length never goes past the data that's left. */
+    private int checkLength(int length) {
+        if (length < 0 || length > byteBuf.readableBytes()) {
+            throw new DecoderException("Length " + length + " with " + byteBuf.readableBytes() + " bytes left");
+        }
+
+        return length;
+    }
+
     public String readString() {
-        int s = readVarInt();
+        int s = checkLength(readVarInt());
 
         if (s == 0) {
             return "";
@@ -158,7 +168,7 @@ public class DataIn {
             return collection == null ? Collections.emptyList() : collection;
         }
 
-        int size = Math.abs(num);
+        int size = checkLength(Math.abs(num));
 
         if (collection == null) {
             boolean list = num > 0;
@@ -168,7 +178,7 @@ public class DataIn {
                         : Collections.singleton(deserializer.read(this));
             }
 
-            collection = list ? new ArrayList<>(size) : new HashSet<>(size);
+            collection = list ? new ArrayList<>() : new HashSet<>();
         }
 
         while (--size >= 0) {
@@ -194,15 +204,15 @@ public class DataIn {
             return map == null ? Collections.emptyMap() : map;
         }
 
-        int size = Math.abs(num);
+        int size = checkLength(Math.abs(num));
 
         if (map == null) {
             boolean linked = num < 0;
 
             if (keyDeserializer == INT) {
-                map = CommonUtils.cast(linked ? new HashMap<>(size) : new Int2ObjectOpenHashMap<V>(size));
+                map = CommonUtils.cast(linked ? new HashMap<>() : new Int2ObjectOpenHashMap<V>());
             } else {
-                map = linked ? new LinkedHashMap<>(size) : new HashMap<>(size);
+                map = linked ? new LinkedHashMap<>() : new HashMap<>();
             }
         }
 
@@ -248,12 +258,48 @@ public class DataIn {
             return null;
         }
 
+        byteBuf.skipBytes(byteBuf.readUnsignedShort());
+        skipTag(b0, 0);
         byteBuf.readerIndex(i);
 
         try {
             return CompressedStreamTools.func_152456_a(new ByteBufInputStream(byteBuf), NBTSizeTracker.field_152451_a); // read
         } catch (IOException ex) {
             throw new EncoderException(ex);
+        }
+    }
+
+    /** Goes past one tag. Fails if it isn't all there, so nothing is made for data that never comes. */
+    private void skipTag(byte type, int depth) {
+        // Same limit as vanilla
+        if (depth > 513) {
+            throw new DecoderException("NBT is nested too deep");
+        }
+
+        switch (type) {
+            case Constants.NBT.TAG_BYTE -> byteBuf.skipBytes(1);
+            case Constants.NBT.TAG_SHORT -> byteBuf.skipBytes(2);
+            case Constants.NBT.TAG_INT, Constants.NBT.TAG_FLOAT -> byteBuf.skipBytes(4);
+            case Constants.NBT.TAG_LONG, Constants.NBT.TAG_DOUBLE -> byteBuf.skipBytes(8);
+            case Constants.NBT.TAG_BYTE_ARRAY -> byteBuf.skipBytes(byteBuf.readInt());
+            case Constants.NBT.TAG_INT_ARRAY -> byteBuf.skipBytes(Math.multiplyExact(byteBuf.readInt(), 4));
+            case Constants.NBT.TAG_STRING -> byteBuf.skipBytes(byteBuf.readUnsignedShort());
+            case Constants.NBT.TAG_LIST -> {
+                byte entryType = byteBuf.readByte();
+
+                for (int s = byteBuf.readInt(); s > 0; s--) {
+                    skipTag(entryType, depth + 1);
+                }
+            }
+            case Constants.NBT.TAG_COMPOUND -> {
+                byte entryType;
+
+                while ((entryType = byteBuf.readByte()) != Constants.NBT.TAG_END) {
+                    byteBuf.skipBytes(byteBuf.readUnsignedShort());
+                    skipTag(entryType, depth + 1);
+                }
+            }
+            default -> throw new DecoderException("Unknown NBT type " + type);
         }
     }
 
