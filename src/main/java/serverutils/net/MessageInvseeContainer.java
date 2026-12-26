@@ -65,7 +65,7 @@ public class MessageInvseeContainer extends MessageToClient {
         playerName = data.readString();
         playerUUID = data.readString();
         int size = data.readVarInt();
-        inventoriesWithSize = new Object2IntLinkedOpenHashMap<>(size);
+        inventoriesWithSize = new Object2IntLinkedOpenHashMap<>();
         for (int i = 0; i < size; i++) {
             IModdedInventory inv = InvSeeRegistry.getRegisteredInventories().get(data.readVarInt());
             inventoriesWithSize.put(inv, data.readVarInt());
