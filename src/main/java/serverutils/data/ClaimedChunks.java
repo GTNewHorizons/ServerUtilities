@@ -20,6 +20,7 @@ import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.MathHelper;
 import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.world.World;
 import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.world.BlockEvent;
@@ -241,20 +242,19 @@ public class ClaimedChunks {
         return true;
     }
 
-    public static boolean blockBlockEditing(EntityPlayer player, int x, int y, int z, int meta) {
+    /**
+     * @param world The world the block is in. The player can be in a different one, e.g. if they left after throwing
+     *              something that breaks blocks.
+     */
+    public static boolean blockBlockEditing(EntityPlayer player, World world, int x, int y, int z) {
         if (!isActive() || player.worldObj == null
                 || !(player instanceof EntityPlayerMP)
                 || !ServerUtilitiesConfig.teams.grief_protection) {
             return false;
         }
 
-        if (meta == 0) {
-            meta = player.worldObj.getBlockMetadata(x, y, z);
-        }
-
-        Block block = player.worldObj.getBlock(x, y, z);
-
-        ClaimedChunk chunk = instance.getChunk(new ChunkDimPos(x, y, z, player.dimension));
+        Block block = world.getBlock(x, y, z);
+        ClaimedChunk chunk = instance.getChunk(new ChunkDimPos(x, y, z, world.provider.dimensionId));
 
         return chunk != null && !ServerUtilitiesPermissions.hasBlockEditingPermission(player, block)
                 && !chunk.getTeam()
@@ -467,7 +467,7 @@ public class ClaimedChunks {
             cancelled = switch (event.action) {
                 case RIGHT_CLICK_AIR -> blockItemUse(player, x, y, z);
                 case RIGHT_CLICK_BLOCK -> blockBlockInteractions(player, x, y, z, 0);
-                case LEFT_CLICK_BLOCK -> blockBlockEditing(player, x, y, z, 0);
+                case LEFT_CLICK_BLOCK -> blockBlockEditing(player, event.world, x, y, z);
             };
         }
 
@@ -479,14 +479,14 @@ public class ClaimedChunks {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onBlockBreak(BlockEvent.BreakEvent event) {
-        if (blockBlockEditing(event.getPlayer(), event.x, event.y, event.z, 0)) {
+        if (blockBlockEditing(event.getPlayer(), event.world, event.x, event.y, event.z)) {
             event.setCanceled(true);
         }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onBlockPlace(BlockEvent.PlaceEvent event) {
-        if (blockBlockEditing(event.player, event.x, event.y, event.z, 0)) {
+        if (blockBlockEditing(event.player, event.world, event.x, event.y, event.z)) {
             InvUtils.forceUpdate(event.player);
             event.setCanceled(true);
         }

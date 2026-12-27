@@ -21,7 +21,7 @@ public class MixinBlockFarmland {
             cancellable = true)
     private void serverutilities$setPermissionNode(World worldIn, int x, int y, int z, Entity entityIn,
             float fallDistance, CallbackInfo ci) {
-        if (entityIn instanceof EntityPlayer player && ClaimedChunks.blockBlockEditing(player, x, y, z, 0)) {
+        if (entityIn instanceof EntityPlayer player && ClaimedChunks.blockBlockEditing(player, worldIn, x, y, z)) {
             ci.cancel();
         }
     }
