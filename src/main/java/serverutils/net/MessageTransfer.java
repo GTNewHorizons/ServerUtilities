@@ -42,13 +42,13 @@ public class MessageTransfer extends MessageToClient {
     @Override
     @SideOnly(Side.CLIENT)
     public void onMessage() {
-        if (!ServerUtilitiesConfig.transfer.enabled) {
-            ServerUtilities.LOGGER.info("Ignoring transfer request to {}:{} (disabled in config)", host, port);
+        if (!TransferHelper.isValidHost(host) || port < 1 || port > 65535) {
+            ServerUtilities.LOGGER.warn("Ignoring invalid transfer request");
             return;
         }
 
-        if (!TransferHelper.isValidHost(host) || port < 1 || port > 65535) {
-            ServerUtilities.LOGGER.warn("Ignoring invalid transfer request: host={}, port={}", host, port);
+        if (!ServerUtilitiesConfig.transfer.enabled) {
+            ServerUtilities.LOGGER.info("Ignoring transfer request to {}:{} (disabled in config)", host, port);
             return;
         }
 
@@ -66,7 +66,7 @@ public class MessageTransfer extends MessageToClient {
         if (whitelist == null || whitelist.length == 0) {
             return true;
         }
-        String hostPort = host + ":" + port;
+        String hostPort = TransferHelper.bracketIpv6(host) + ":" + port;
         for (String entry : whitelist) {
             if (entry.equalsIgnoreCase(host) || entry.equalsIgnoreCase(hostPort)) {
                 return true;
