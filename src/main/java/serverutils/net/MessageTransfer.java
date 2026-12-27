@@ -47,7 +47,7 @@ public class MessageTransfer extends MessageToClient {
             return;
         }
 
-not        if (!TransferHelper.isValidHost(host) || port < 1 || port > 65535) {
+        if (!TransferHelper.isValidHost(host) || port < 1 || port > 65535) {
             ServerUtilities.LOGGER.warn("Ignoring invalid transfer request: host={}, port={}", host, port);
             return;
         }
