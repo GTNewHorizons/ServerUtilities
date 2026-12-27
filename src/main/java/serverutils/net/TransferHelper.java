@@ -4,14 +4,19 @@ import java.util.regex.Pattern;
 
 import net.minecraft.entity.player.EntityPlayerMP;
 
+import com.google.common.net.InetAddresses;
+
 public class TransferHelper {
 
-    private static final String IPV6 = "(?=[:.]*[0-9A-Fa-f])(?=[^:]*:[^:]*:)[0-9A-Fa-f:.]{2,45}";
-    private static final Pattern HOST = Pattern.compile("[A-Za-z0-9._-]{1,253}|" + IPV6 + "|\\[" + IPV6 + "]");
+    private static final Pattern NAME = Pattern.compile("([A-Za-z0-9_-]{1,63}\\.)*[A-Za-z0-9_-]{1,63}\\.?");
+    private static final Pattern IP = Pattern.compile("[0-9.]+|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*");
 
     /** Accepts host names, IPv4 addresses and IPv6 addresses with or without brackets. */
     public static boolean isValidHost(String host) {
-        return host != null && HOST.matcher(host).matches();
+        if (host == null || host.length() > 254) return false;
+        String ip = host.matches("\\[.*:.*]") ? host.substring(1, host.length() - 1) : host;
+        if (IP.matcher(ip).matches()) return !ip.equals("::") && InetAddresses.isInetAddress(ip);
+        return NAME.matcher(host).matches();
     }
 
     /** Brackets bare IPv6 addresses so that a port can't be mistaken for a part of them. */

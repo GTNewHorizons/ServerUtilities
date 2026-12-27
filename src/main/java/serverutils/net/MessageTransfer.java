@@ -71,6 +71,10 @@ public class MessageTransfer extends MessageToClient {
             if (entry.equalsIgnoreCase(host) || entry.equalsIgnoreCase(hostPort)) {
                 return true;
             }
+            // Only the default port is accepted after a bare IPv6, shorter ones could be a part of the address
+            if (port == 25565 && entry.equalsIgnoreCase(host + ":" + port)) {
+                return true;
+            }
         }
         return false;
     }
