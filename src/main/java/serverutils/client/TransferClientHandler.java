@@ -9,6 +9,7 @@ import net.minecraft.client.multiplayer.ServerData;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import serverutils.ServerUtilities;
+import serverutils.net.TransferHelper;
 
 @SideOnly(Side.CLIENT)
 public class TransferClientHandler {
@@ -21,7 +22,8 @@ public class TransferClientHandler {
                 return;
             }
 
-            String address = port == 25565 ? host : host + ":" + port;
+            String address = TransferHelper.bracketIpv6(host);
+            if (port != 25565) address += ":" + port;
             ServerData serverData = new ServerData("Transfer", address);
             mc.displayGuiScreen(new GuiTransferring(serverData));
         });

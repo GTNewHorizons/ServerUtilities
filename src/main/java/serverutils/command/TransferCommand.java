@@ -42,7 +42,8 @@ public class TransferCommand extends CommandBase {
             port = parseIntBounded(sender, args[2], 1, 65535);
         } else {
             int colonIdx = hostname.lastIndexOf(':');
-            if (colonIdx > 0 && colonIdx < hostname.length() - 1) {
+            boolean bareIpv6 = hostname.indexOf(':') != colonIdx && !hostname.startsWith("[");
+            if (colonIdx > 0 && colonIdx < hostname.length() - 1 && !bareIpv6) {
                 try {
                     port = Integer.parseInt(hostname.substring(colonIdx + 1));
                     if (port < 1 || port > 65535) {
@@ -51,6 +52,10 @@ public class TransferCommand extends CommandBase {
                     hostname = hostname.substring(0, colonIdx);
                 } catch (NumberFormatException ignored) {}
             }
+        }
+
+        if (!TransferHelper.isValidHost(hostname)) {
+            throw new WrongUsageException(getCommandUsage(sender));
         }
 
         TransferHelper.transfer(player, hostname, port);
