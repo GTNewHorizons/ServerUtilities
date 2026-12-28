@@ -114,7 +114,7 @@ public class ServerUtilitiesConfig {
         @Config.DefaultBoolean(true)
         public boolean grief_protection;
 
-        @Config.Comment("Don't allow other players to interact with blocks in claimed chunks")
+        @Config.Comment("Don't allow other players to interact with blocks and entities in claimed chunks")
         @Config.DefaultBoolean(true)
         public boolean interaction_protection;
 

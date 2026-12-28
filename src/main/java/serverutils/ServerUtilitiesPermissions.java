@@ -76,6 +76,7 @@ public class ServerUtilitiesPermissions {
     public static final String CLAIMS_ITEM_PREFIX = "serverutilities.claims.item";
     public static final String CLAIMS_BYPASS_LIMITS = "serverutilities.claims.bypass_limits";
     public static final String CLAIMS_ATTACK_ANIMALS = "serverutilities.claims.attack_animals";
+    public static final String CLAIMS_INTERACT_ENTITIES = "serverutilities.claims.interact_entities";
     public static final String CLAIM_DECAY_TIMER = "serverutilities.claims.decay";
 
     public static final Set<Block> CLAIMS_BLOCK_EDIT_WHITELIST = new HashSet<>();
@@ -186,6 +187,10 @@ public class ServerUtilitiesPermissions {
                 CLAIMS_ATTACK_ANIMALS,
                 DefaultPermissionLevel.OP,
                 "Allow to attack animals in claimed chunks");
+        PermissionAPI.registerNode(
+                CLAIMS_INTERACT_ENTITIES,
+                DefaultPermissionLevel.OP,
+                "Allow to interact with entities in claimed chunks");
         PermissionAPI.registerNode(
                 CHUNKLOADER_LOAD_OFFLINE,
                 DefaultPermissionLevel.ALL,

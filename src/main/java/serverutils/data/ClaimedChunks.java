@@ -13,14 +13,23 @@ import javax.annotation.Nullable;
 
 import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLiving;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.IEntityOwnable;
+import net.minecraft.entity.IMerchant;
 import net.minecraft.entity.monster.IMob;
+import net.minecraft.entity.passive.EntityHorse;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.init.Items;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.MathHelper;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraftforge.event.entity.player.AttackEntityEvent;
+import net.minecraftforge.event.entity.player.EntityInteractEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.world.BlockEvent;
 
@@ -40,6 +49,7 @@ import serverutils.lib.math.ChunkDimPos;
 import serverutils.lib.math.MathUtils;
 import serverutils.lib.math.Ticks;
 import serverutils.lib.util.InvUtils;
+import serverutils.lib.util.NBTUtils;
 import serverutils.lib.util.permission.PermissionAPI;
 import serverutils.net.MessageClaimedChunksUpdate;
 
@@ -280,6 +290,41 @@ public class ClaimedChunks {
                         .hasStatus(instance.universe.getPlayer(player), chunk.getData().getInteractWithBlocksStatus());
     }
 
+    public static boolean blockEntityInteractions(EntityPlayer player, Entity target) {
+        if (!isActive() || !(player instanceof EntityPlayerMP)
+                || !ServerUtilitiesConfig.teams.interaction_protection
+                || target instanceof EntityPlayer
+                || target instanceof IMob) {
+            return false;
+        }
+
+        ClaimedChunk chunk = instance.getChunk(new ChunkDimPos(target));
+        return chunk != null && !opensTrade(player, target)
+                && !belongsTo(player, target)
+                && !PermissionAPI.hasPermission(player, ServerUtilitiesPermissions.CLAIMS_INTERACT_ENTITIES)
+                && !chunk.getTeam().hasStatus(
+                        instance.universe.getPlayer(player),
+                        chunk.getData().getInteractWithEntitiesStatus());
+    }
+
+    /** Any other click could take the villager away, for example with a lead or a soul vial. */
+    private static boolean opensTrade(EntityPlayer player, Entity target) {
+        ItemStack held = player.getHeldItem();
+        return target instanceof IMerchant merchant && merchant.getCustomer() == null
+                && !(target instanceof EntityLivingBase living && living.isChild())
+                && !player.isSneaking()
+                && (held == null || held.getItem() != Items.lead);
+    }
+
+    /** Their pets, animals on their lead, and the last vehicle they rode, such as a rocket's lander. */
+    private static boolean belongsTo(EntityPlayer player, Entity target) {
+        NBTTagCompound data = NBTUtils.getPersistedData(player, false);
+        return target instanceof IEntityOwnable pet && pet.getOwner() == player
+                || target instanceof EntityHorse horse && player.getUniqueID().toString().equals(horse.func_152119_ch())
+                || target instanceof EntityLiving led && led.getLeashedToEntity() == player
+                || target.getUniqueID().toString().equals(data.getString(ServerUtilitiesPlayerData.TAG_LAST_VEHICLE));
+    }
+
     public static boolean blockItemUse(EntityPlayer player, int x, int y, int z) {
         if (!isActive() || player.worldObj == null
                 || !(player instanceof EntityPlayerMP)
@@ -428,6 +473,14 @@ public class ClaimedChunks {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onEntityAttacked(AttackEntityEvent event) {
         if (!canAttackEntity(event.entityPlayer, event.target)) {
+            InvUtils.forceUpdate(event.entityPlayer);
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onEntityInteraction(EntityInteractEvent event) {
+        if (blockEntityInteractions(event.entityPlayer, event.target)) {
             InvUtils.forceUpdate(event.entityPlayer);
             event.setCanceled(true);
         }

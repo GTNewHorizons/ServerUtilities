@@ -42,6 +42,7 @@ import serverutils.lib.data.Universe;
 import serverutils.lib.math.BlockDimPos;
 import serverutils.lib.math.ChunkDimPos;
 import serverutils.lib.util.InvUtils;
+import serverutils.lib.util.NBTUtils;
 import serverutils.lib.util.ServerUtils;
 import serverutils.lib.util.StringUtils;
 import serverutils.lib.util.permission.PermissionAPI;
@@ -188,6 +189,12 @@ public class ServerUtilitiesPlayerEventHandler {
 
         if (!player.capabilities.disableDamage && ServerUtils.isVanished(player)) {
             player.capabilities.disableDamage = true;
+        }
+
+        if (player.ridingEntity != null) {
+            NBTUtils.getPersistedData(player, true).setString(
+                    ServerUtilitiesPlayerData.TAG_LAST_VEHICLE,
+                    player.ridingEntity.getUniqueID().toString());
         }
     }
 
