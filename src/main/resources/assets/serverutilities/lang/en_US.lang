@@ -402,6 +402,10 @@ sidebar_button.serverutilities.trash_can.tooltip=Opens a trash can. Items from i
 sidebar_button.serverutilities.mail=Mail
 serverutilities.sidebar_button.reset=Reset Sidebar
 serverutilities.sidebar_button.reset.tooltip=Reset Sidebar Position
+serverutilities.sidebar_button.reset_order=Reset Order
+serverutilities.sidebar_button.reset_order.tooltip=Put all sidebar buttons back in their default order
+serverutilities.sidebar_button.move_up=Move Up
+serverutilities.sidebar_button.move_down=Move Down
 
 serverutilities.admin_panel.crash_reports=View Crash Reports
 serverutilities.admin_panel.claimed_chunks=View All Claimed Chunks

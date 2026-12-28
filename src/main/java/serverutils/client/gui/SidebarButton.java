@@ -34,10 +34,12 @@ public class SidebarButton implements Comparable<SidebarButton> {
 
     public final ResourceLocation id;
     public final SidebarButtonGroup group;
+    private SidebarButtonGroup currentGroup;
     private Icon icon = Icon.EMPTY;
     private int x = 0;
     private boolean defaultConfig = true;
     private boolean configValue = true;
+    private int priority = 0;
     private final List<String> clickEvents = new ArrayList<>();
     private final List<String> shiftClickEvents = new ArrayList<>();
     private final boolean loadingScreen;
@@ -48,6 +50,7 @@ public class SidebarButton implements Comparable<SidebarButton> {
 
     public SidebarButton(ResourceLocation _id, SidebarButtonGroup g, JsonObject json) {
         group = g;
+        currentGroup = g;
         id = _id;
 
         if (json.has("icon")) {
@@ -203,6 +206,23 @@ public class SidebarButton implements Comparable<SidebarButton> {
 
     public void setTooltipHandler(Consumer<List<String>> text) {
         tooltipHandler = text;
+    }
+
+    public int getPriority() {
+        return priority;
+    }
+
+    public void setPriority(int value) {
+        priority = value;
+    }
+
+    /** The group the button is shown in. Differs from {@link #group} when the player dragged it to another group. */
+    public SidebarButtonGroup getGroup() {
+        return currentGroup;
+    }
+
+    public void setGroup(SidebarButtonGroup value) {
+        currentGroup = value;
     }
 
     @Override
