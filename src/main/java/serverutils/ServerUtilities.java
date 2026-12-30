@@ -30,7 +30,12 @@ import serverutils.lib.command.CommandUtils;
         modid = ServerUtilities.MOD_ID,
         name = ServerUtilities.MOD_NAME,
         version = ServerUtilities.VERSION,
-        dependencies = "required-after:gtnhlib;" + "after:navigator;" + "after:dashboard@[1.0.12,);")
+        dependencies = """
+                required-after:gtnhlib;
+                after:navigator;
+                after:dashboard@[1.0.12,);
+                after:palettized@[0.1.1,);
+                """)
 public class ServerUtilities {
 
     public static final String MOD_ID = "serverutilities";

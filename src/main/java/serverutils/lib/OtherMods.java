@@ -10,6 +10,7 @@ public class OtherMods {
     private static boolean isWitcheryLoaded;
     private static boolean isHodgepodgeLoaded;
     private static boolean isDashboardLoaded;
+    private static boolean isPalettizedLoaded;
 
     public static void init() {
         isNEILoaded = Loader.isModLoaded("NotEnoughItems");
@@ -18,6 +19,7 @@ public class OtherMods {
         isWitcheryLoaded = Loader.isModLoaded("witchery");
         isHodgepodgeLoaded = Loader.isModLoaded("hodgepodge");
         isDashboardLoaded = Loader.isModLoaded("dashboard");
+        isPalettizedLoaded = Loader.isModLoaded("palettized");
     }
 
     public static boolean isNEILoaded() {
@@ -42,5 +44,9 @@ public class OtherMods {
 
     public static boolean isDashboardLoaded() {
         return isDashboardLoaded;
+    }
+
+    public static boolean isPalettizedLoaded() {
+        return isPalettizedLoaded;
     }
 }
