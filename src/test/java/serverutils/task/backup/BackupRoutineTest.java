@@ -286,15 +286,26 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
 
         writeToRegion(claimed, 0, 0, "test");
         writeToRegion(unclaimed, 0, 0, "test");
+        String[] claimedPalettized = { "r.-1.2", "z.-1.0.2", "z.-1.-3.2" };
+        String[] unclaimedPalettized = { "r.2.-1", "z.2.0.-1", "z.0.-1.2" };
+        for (String[] names : new String[][] { claimedPalettized, unclaimedPalettized }) {
+            for (String name : names) Files.write(palettizedFile(name).backing().toPath(), name.getBytes());
+        }
 
-        claim(new ChunkDimPos(0, 0, 0));
+        claim(new ChunkDimPos(0, 0, 0), new ChunkDimPos(-1, 64, 0));
 
         options.onlyClaimed = true;
+        options.writeOnlyClaimedChunks = true;
 
         BackupResult.Save result = routine.save();
         try (ZipFile zip = new ZipFile(result.destination)) {
             assertNotNull(zip.getEntry(claimed.runtimeRelativePath()));
             assertNull(zip.getEntry(unclaimed.runtimeRelativePath()));
+            // Only Palettized can trim its files, and it isn't loaded here
+            for (String name : claimedPalettized) assertArchivedUnchanged(zip, palettizedFile(name));
+            for (String name : unclaimedPalettized) {
+                assertNull(name, zip.getEntry(palettizedFile(name).runtimeRelativePath()));
+            }
         }
     }
 
@@ -1748,6 +1759,10 @@ public class BackupRoutineTest extends BackupFixtures.Tests {
     private WorldFile worldFile(String dimension, String path) {
         File root = BackupCandidates.OVERWORLD.equals(dimension) ? world : new File(world, dimension);
         return WorldFile.from(dimension, root, path);
+    }
+
+    private WorldFile palettizedFile(String name) {
+        return worldFile(BackupCandidates.OVERWORLD, "region/" + name + ".palettized");
     }
 
     private String readValue(ZipFile zip, WorldFile file, int chunkX, int chunkZ) throws IOException {

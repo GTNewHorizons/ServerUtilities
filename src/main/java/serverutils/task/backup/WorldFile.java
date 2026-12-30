@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Objects;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.annotation.Nullable;
@@ -12,7 +13,10 @@ import serverutils.lib.util.FileUtils;
 
 public final class WorldFile {
 
-    private static final Pattern REGION_PATH = Pattern.compile("region/r\\.-?\\d+\\.-?\\d+\\.mca");
+    private static final String PALETTIZED_EXTENSION = ".palettized";
+    // Matches region/r.<x>.<z>.mca, region/r.<x>.<z>.palettized and region/z.<x>.<y>.<z>.palettized
+    private static final Pattern REGION_PATH = Pattern.compile(
+            "region/(?:r\\.(-?\\d+\\.-?\\d+)\\.(?:mca|palettized)|z\\.(-?\\d+)\\.-?\\d+\\.(-?\\d+)\\.palettized)");
     private final String relativePath;
     private final File backing;
     private final Kind kind;
@@ -37,8 +41,8 @@ public final class WorldFile {
     }
 
     /**
-     * Classifies a file by its path relative to its dimension root. Only {@code region/r.<x>.<z>.mca} directly under
-     * the dimension root is region data; anything else (including stray or nested .mca files) is misc.
+     * Classifies a file by its path relative to its dimension root. Only a file that matches {@link #REGION_PATH}
+     * directly under the dimension root is region data; anything else (including stray or nested .mca files) is misc.
      */
     public static WorldFile from(String dimension, File dimensionRoot, File location) {
         return from(dimension, dimensionRoot, dimensionRoot, location);
@@ -76,6 +80,17 @@ public final class WorldFile {
 
     public boolean isRegionFile() {
         return kind == Kind.REGION;
+    }
+
+    public boolean isPalettized() {
+        return name().endsWith(PALETTIZED_EXTENSION);
+    }
+
+    /** Returns r.0.-1 for r.0.-1.mca, and also for z.0.3.-1.palettized. */
+    String regionName() {
+        Matcher path = REGION_PATH.matcher("region/" + name());
+        if (!path.matches()) throw new IllegalStateException("Not a region file: " + this);
+        return "r." + (path.group(1) != null ? path.group(1) : path.group(2) + "." + path.group(3));
     }
 
     /** The modification time the directory listing reported, when one was kept, so no extra lookup is needed. */

@@ -60,6 +60,7 @@ import javax.annotation.Nullable;
 
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
+import net.minecraft.world.ChunkCoordIntPair;
 import net.minecraft.world.MinecraftException;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.storage.ISaveHandler;
@@ -69,6 +70,8 @@ import net.minecraftforge.common.DimensionManager;
 import org.apache.commons.io.output.CountingOutputStream;
 import org.apache.logging.log4j.Level;
 import org.jetbrains.annotations.NotNull;
+
+import com.armisael.palettized.api.PalettizedChunks;
 
 import lombok.Builder;
 import lombok.Getter;
@@ -117,6 +120,7 @@ public class BackupRoutine {
     private final Map<String, String> timingDetails = new HashMap<>();
     private final CancellationToken cancellation = new CancellationToken();
     private final Map<String, Map<String, List<ChunkDimPos>>> dimToRegionToChunkPos = new HashMap<>();
+    private final Set<File> untrimmedRegions = new HashSet<>();
 
     /** Archive entry name -> where its bytes, captured while world saving was suspended, sit in the spool. */
     private final Map<String, SpoolEntry> snapshot = new HashMap<>();
@@ -603,6 +607,8 @@ public class BackupRoutine {
                 options.customName != null);
 
         List<WorldFile> files = candidates.getFiles();
+        // Palettized's z files go last, because they are only trimmed when the r file of their region is
+        files.sort(Comparator.comparing(f -> f.isRegionFile() && f.name().startsWith("z.")));
         Path world = options.world.toPath().toAbsolutePath().normalize();
         int fileSize = files.size();
         long logTimer = System.currentTimeMillis();
@@ -643,7 +649,8 @@ public class BackupRoutine {
                     int chunks = archiveFile(file, entry, claims, world, spoolInput, result);
                     if (chunks != NOT_ARCHIVED) result.newFiles++;
                     hasWorldMetadata |= isArchivedWorldMetadata(file, entry, world);
-                    if (chunks > 0) {
+                    // Palettized's z files have the same chunks as its r files
+                    if (chunks > 0 && file.name().startsWith("r.")) {
                         regionCount++;
                         chunkCount += chunks;
                     }
@@ -774,6 +781,7 @@ public class BackupRoutine {
         copiedUpFront.clear();
         savedWorlds = new WorldServer[0];
         dimToRegionToChunkPos.clear();
+        untrimmedRegions.clear();
         timings.clear();
         timingDetails.clear();
         candidates = null;
@@ -1152,7 +1160,7 @@ public class BackupRoutine {
     private List<ChunkDimPos> getClaims(WorldFile file) {
         if (file.kind() != WorldFile.Kind.REGION) return null;
         Map<String, List<ChunkDimPos>> regions = dimToRegionToChunkPos.get(file.dimension);
-        return regions == null ? null : regions.get(file.name().replace(".mca", ""));
+        return regions == null ? null : regions.get(file.regionName());
     }
 
     /** A DIM folder is only known if a registered dimension saves there, the name alone says nothing. */
@@ -1184,7 +1192,8 @@ public class BackupRoutine {
     private int archiveFile(WorldFile file, String entry, @Nullable List<ChunkDimPos> claims, Path world,
             @Nullable InputStream spoolInput, BackupResult.Save result) throws IOException {
         if (claims != null) {
-            int chunks = archiveClaimedChunks(file, entry, claims);
+            int chunks = file.isPalettized() ? archiveClaimedPalettizedChunks(file, entry, claims)
+                    : archiveClaimedChunks(file, entry, claims);
             if (chunks == 0) return NOT_ARCHIVED;
             if (chunks > 0) return chunks;
         }
@@ -1236,6 +1245,32 @@ public class BackupRoutine {
             return chunks;
         } finally {
             Files.deleteIfExists(source.toPath());
+            Files.deleteIfExists(trimmed.toPath());
+        }
+    }
+
+    private int archiveClaimedPalettizedChunks(WorldFile file, String entry, List<ChunkDimPos> claims)
+            throws IOException {
+        // A whole r file with a trimmed z file would restore the unclaimed chunks as air
+        File region = new File(file.backing().getParentFile(), file.regionName());
+        if (!OtherMods.isPalettizedLoaded() || untrimmedRegions.contains(region)) return UNTRIMMABLE;
+
+        List<ChunkCoordIntPair> positions = new ArrayList<>();
+        for (ChunkDimPos claim : claims) positions.add(new ChunkCoordIntPair(claim.posX, claim.posZ));
+
+        File trimmed = Files.createTempFile(tempFolder.toPath(), "claimed-", ".palettized").toFile();
+        try {
+            int chunks;
+            try {
+                chunks = PalettizedChunks.copyChunks(file.backing(), positions, trimmed);
+            } catch (IOException e) {
+                LOGGER.warn("Cannot trim {}; copying it unchanged", file.backing(), e);
+                untrimmedRegions.add(region);
+                return UNTRIMMABLE;
+            }
+            if (chunks > 0) compressor.addFileToArchive(trimmed, entry);
+            return chunks;
+        } finally {
             Files.deleteIfExists(trimmed.toPath());
         }
     }
