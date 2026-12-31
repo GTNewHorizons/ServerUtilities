@@ -15,6 +15,7 @@ import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -207,6 +208,9 @@ public final class ArchiveStore implements BackupStore<ArchiveEntry> {
             }
             prefixes.add(prefix);
         }
+        // A level.dat deeper inside a world folder is a file of that world, not a second world.
+        String outermost = prefixes.stream().min(Comparator.comparingInt(String::length)).orElse("");
+        prefixes.removeIf(prefix -> prefix.length() > outermost.length() && prefix.startsWith(outermost));
         if (prefixes.size() != 1) {
             throw new IOException(
                     !prefixes.isEmpty() ? "Backup contains multiple world folders for world " + worldName
