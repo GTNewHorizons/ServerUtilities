@@ -151,6 +151,40 @@ public class ArchiveStoreTest extends BackupFixtures.Tests {
     }
 
     @Test
+    public void read_LevelDatInsideWorldFolder_IsNotASecondWorld() throws IOException {
+        zip("nested.zip", "world", levels("world/level.dat", "world/opencomputers/disk/world/level.dat"));
+        zip("nested-uncommented.zip", null, levels("world/level.dat", "world/opencomputers/disk/level.dat"));
+        zip("nested-dot.zip", "world", levels("./world/level.dat", "./world/opencomputers/disk/world/level.dat_old"));
+        zip("nested-saves.zip", "world", levels("saves/world/level.dat", "saves/world/a/world/level.dat"));
+        zip("nested-twice.zip", null, levels("world/a/b/level.dat", "world/a/level.dat", "world/level.dat"));
+
+        List<ArchiveEntry> entries = new ArchiveStore(backups).list();
+
+        assertEquals(5, entries.size());
+        for (ArchiveEntry entry : entries) {
+            assertNull(entry.id(), entry.problem());
+            assertEquals(entry.id(), "name:world", entry.world());
+        }
+    }
+
+    @Test
+    public void read_LevelDatInsideOneOfTwoWorldFolders_HasProblem() throws IOException {
+        zip("similar-name.zip", null, levels("world/level.dat", "world2/level.dat"));
+        zip("nested-and-second.zip", null, levels("world/level.dat", "world/disk/level.dat", "b/level.dat"));
+        zip(
+                "nested-and-second-commented.zip",
+                "world",
+                levels("a/world/level.dat", "a/world/disk/world/level.dat", "b/world/level.dat"));
+
+        List<ArchiveEntry> entries = new ArchiveStore(backups).list();
+
+        assertEquals(3, entries.size());
+        for (ArchiveEntry entry : entries) {
+            assertNotNull(entry.id(), entry.problem());
+        }
+    }
+
+    @Test
     public void read_UnsafeOrAmbiguousWorldFolder_HasProblem() throws IOException {
         int index = 0;
         for (String prefix : new String[] { "../world/", "parent/../world/", "/world/", "C:/world/", "parent//world/",
