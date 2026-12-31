@@ -2,15 +2,19 @@ package serverutils.client.gui;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.FallbackResourceManager;
 import net.minecraft.client.resources.IResource;
 import net.minecraft.client.resources.IResourceManager;
 import net.minecraft.client.resources.IResourceManagerReloadListener;
+import net.minecraft.client.resources.IResourcePack;
+import net.minecraft.client.resources.SimpleReloadableResourceManager;
 import net.minecraft.util.ResourceLocation;
 
 import com.google.gson.JsonElement;
@@ -29,6 +33,29 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
     public final List<SidebarButtonGroup> groups = new ArrayList<>();
     private static final String SIDEBAR_BUTTONS_FILE = "sidebar_buttons.json";
     private static final String POSITION = "position";
+
+    private static List<IResource> getLocalResources(IResourceManager manager, ResourceLocation location)
+            throws IOException {
+        List<IResource> resources = manager.getAllResources(location);
+        IResourcePack serverPack = Minecraft.getMinecraft().getResourcePackRepository().func_148530_e();
+        if (serverPack == null || !serverPack.resourceExists(location)) {
+            return resources;
+        }
+        SimpleReloadableResourceManager reloadable = (SimpleReloadableResourceManager) manager;
+        FallbackResourceManager domainManager = reloadable.domainResourceManagers.get(location.getResourceDomain());
+        // getAllResources returns one resource per pack that has the file, in the order of resourcePacks
+        int index = 0;
+        for (IResourcePack pack : domainManager.resourcePacks) {
+            if (pack == serverPack) {
+                resources.remove(index);
+                break;
+            }
+            if (pack.resourceExists(location)) {
+                index++;
+            }
+        }
+        return resources;
+    }
 
     @Override
     public void onResourceManagerReload(IResourceManager manager) {
@@ -58,8 +85,9 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
 
         for (String domain : manager.getResourceDomains()) {
             try {
-                for (IResource resource : manager
-                        .getAllResources(new ResourceLocation(domain, "sidebar_button_groups.json"))) {
+                for (IResource resource : getLocalResources(
+                        manager,
+                        new ResourceLocation(domain, "sidebar_button_groups.json"))) {
                     JsonElement json = DataReader.get(resource).json();
 
                     for (Map.Entry<String, JsonElement> entry : json.getAsJsonObject().entrySet()) {
@@ -87,7 +115,9 @@ public enum SidebarButtonManager implements IResourceManagerReloadListener {
 
         for (String domain : manager.getResourceDomains()) {
             try {
-                for (IResource resource : manager.getAllResources(new ResourceLocation(domain, SIDEBAR_BUTTONS_FILE))) {
+                for (IResource resource : getLocalResources(
+                        manager,
+                        new ResourceLocation(domain, SIDEBAR_BUTTONS_FILE))) {
                     JsonElement json = DataReader.get(resource).json();
 
                     if (json.isJsonObject()) {
