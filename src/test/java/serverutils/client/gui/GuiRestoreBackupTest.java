@@ -10,7 +10,11 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -140,45 +144,22 @@ public class GuiRestoreBackupTest {
     public void backupCacheRefreshesWorldGroupingAfterArchiveReplacement() throws Exception {
         Files.createDirectories(BackupRoutine.getDefaultBackupFolder().toPath());
         Path path = Files.createTempFile(BackupRoutine.getDefaultBackupFolder().toPath(), "cache-replaced-", ".zip");
-        Field cacheField = GuiRestoreBackup.class.getDeclaredField("allBackupFiles");
-        cacheField.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        Map<File, java.nio.file.attribute.BasicFileAttributes> cache = (Map<File, java.nio.file.attribute.BasicFileAttributes>) cacheField
-                .get(null);
-        Map<File, java.nio.file.attribute.BasicFileAttributes> previousCache = new LinkedHashMap<>(cache);
-        Field worldsField = GuiRestoreBackup.class.getDeclaredField("worldBackups");
-        worldsField.setAccessible(true);
-        Object previousWorlds = worldsField.get(null);
-        it.unimi.dsi.fastutil.objects.Object2ObjectMap<String, List<File>> worlds = new it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap<>();
-        Method process = GuiRestoreBackup.class.getDeclaredMethod("preProcess");
-        process.setAccessible(true);
-        Method refresh = GuiRestoreBackup.class.getDeclaredMethod("needsRefresh");
-        refresh.setAccessible(true);
         Path replacement = null;
         try {
             archive(path.toFile(), "world-a", "world-a/level.dat");
-            Files.setLastModifiedTime(path, java.nio.file.attribute.FileTime.fromMillis(1));
-            worldsField.set(null, worlds);
-            cache.clear();
-            process.invoke(null);
-            assertTrue(worlds.get("world-a").contains(path.toFile()));
+            Files.setLastModifiedTime(path, FileTime.fromMillis(1));
+            assertTrue(scanBackups().get("world-a").contains(path.toFile()));
+            BasicFileAttributes before = Files.readAttributes(path, BasicFileAttributes.class);
             replacement = Files.createTempFile(path.getParent(), "replacement-", ".zip");
             archive(replacement.toFile(), "world-b", "world-b/level.dat");
-            java.nio.file.attribute.BasicFileAttributes before = cache.get(path.toFile());
             if (before.fileKey() != null) Files.setLastModifiedTime(replacement, before.lastModifiedTime());
-            Files.move(replacement, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Files.move(replacement, path, StandardCopyOption.REPLACE_EXISTING);
             replacement = null;
             assertEquals(before.size(), Files.size(path));
-            assertEquals("Replacing a ZIP at the same path must trigger refresh", true, refresh.invoke(null));
-            worlds.clear();
-            cache.clear();
-            process.invoke(null);
+            Map<String, List<File>> worlds = scanBackups();
             assertFalse(worlds.containsKey("world-a"));
             assertTrue(worlds.get("world-b").contains(path.toFile()));
         } finally {
-            worldsField.set(null, previousWorlds);
-            cache.clear();
-            cache.putAll(previousCache);
             Files.deleteIfExists(path);
             if (replacement != null) Files.deleteIfExists(replacement);
         }
@@ -188,46 +169,52 @@ public class GuiRestoreBackupTest {
     public void backupCacheRefreshesOnAdditionsAndDeletions() throws Exception {
         Files.createDirectories(BackupRoutine.getDefaultBackupFolder().toPath());
         Path first = Files.createTempFile(BackupRoutine.getDefaultBackupFolder().toPath(), "cache-first-", ".zip");
-        Field cacheField = GuiRestoreBackup.class.getDeclaredField("allBackupFiles");
-        cacheField.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        java.util.Map<File, java.nio.file.attribute.BasicFileAttributes> cache = (java.util.Map<File, java.nio.file.attribute.BasicFileAttributes>) cacheField
-                .get(null);
-        java.util.Map<File, java.nio.file.attribute.BasicFileAttributes> previous = new java.util.HashMap<>(cache);
-        Method refresh = GuiRestoreBackup.class.getDeclaredMethod("needsRefresh");
-        refresh.setAccessible(true);
         Path added = null;
         try {
-            cache.clear();
-            for (File file : BackupRoutine.getDefaultBackupFolder().listFiles())
-                cache.put(file, Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes.class));
-            assertEquals(false, refresh.invoke(null));
-            Files.setLastModifiedTime(first, java.nio.file.attribute.FileTime.fromMillis(1));
-            assertEquals("Modifying a cached backup must trigger refresh", true, refresh.invoke(null));
-            cache.put(first.toFile(), Files.readAttributes(first, java.nio.file.attribute.BasicFileAttributes.class));
-            assertEquals(false, refresh.invoke(null));
-            Files.write(first, new byte[] { 1 });
-            Files.setLastModifiedTime(first, cache.get(first.toFile()).lastModifiedTime());
+            archive(first.toFile(), "world-a", "level.dat");
+            Files.setLastModifiedTime(first, FileTime.fromMillis(1));
+            assertTrue(scanBackups().containsKey("world-a"));
+            Object cached = scannedBackup(first);
+            assertTrue(scanBackups().containsKey("world-a"));
+            assertSame("Unchanged backups must not be read again", cached, scannedBackup(first));
+
+            archive(first.toFile(), "world-longer", "level.dat");
+            Files.setLastModifiedTime(first, FileTime.fromMillis(1));
             assertEquals(
-                    "Changing archive size must trigger refresh even at the same mtime",
-                    true,
-                    refresh.invoke(null));
+                    "Size changed at the same mtime",
+                    Collections.singleton("world-longer"),
+                    scanBackups().keySet());
+
+            archive(first.toFile(), "world-edited", "level.dat");
+            assertEquals(
+                    "Mtime changed at the same size",
+                    Collections.singleton("world-edited"),
+                    scanBackups().keySet());
+
             Files.delete(first);
-            assertEquals("Deleting a cached backup must trigger refresh", true, refresh.invoke(null));
             added = Files.createTempFile(BackupRoutine.getDefaultBackupFolder().toPath(), "cache-added-", ".zip");
-            assertEquals("Replacing a filename at the same count must trigger refresh", true, refresh.invoke(null));
-            cache.clear();
-            for (File file : BackupRoutine.getDefaultBackupFolder().listFiles())
-                cache.put(file, Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes.class));
-            assertEquals(false, refresh.invoke(null));
-            Files.write(first, new byte[] { 1 });
-            assertEquals("Adding a backup must trigger refresh", true, refresh.invoke(null));
+            archive(added.toFile(), "world-added", "level.dat");
+            assertEquals(Collections.singleton("world-added"), scanBackups().keySet());
         } finally {
-            cache.clear();
-            cache.putAll(previous);
             Files.deleteIfExists(first);
             if (added != null) Files.deleteIfExists(added);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, List<File>> scanBackups() throws Exception {
+        Method scan = GuiRestoreBackup.class.getDeclaredMethod("scanBackups");
+        scan.setAccessible(true);
+        scan.invoke(null);
+        Field worlds = GuiRestoreBackup.class.getDeclaredField("worldBackups");
+        worlds.setAccessible(true);
+        return (Map<String, List<File>>) worlds.get(null);
+    }
+
+    private static Object scannedBackup(Path path) throws Exception {
+        Field scanned = GuiRestoreBackup.class.getDeclaredField("scannedBackups");
+        scanned.setAccessible(true);
+        return ((Map<?, ?>) scanned.get(null)).get(path.toFile());
     }
 
     private static GuiRestoreBackup gui(String worldName) throws Exception {
