@@ -16,6 +16,7 @@ import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -63,7 +64,7 @@ import serverutils.task.backup.BackupRoutine;
 public class GuiRestoreBackup extends GuiButtonListBase {
 
     private static final DateFormat DATE_FORMAT = new SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", Locale.ROOT);
-    private static final Map<File, BasicFileAttributes> allBackupFiles = new Object2ObjectOpenHashMap<>();
+    private static Map<File, ScannedBackup> scannedBackups = Collections.emptyMap();
     private static Object2ObjectMap<String, List<File>> worldBackups;
     private final List<File> backupFiles;
     private final String title;
@@ -112,18 +113,9 @@ public class GuiRestoreBackup extends GuiButtonListBase {
     @SubscribeEvent(priority = EventPriority.LOWEST)
     @SuppressWarnings("unchecked")
     public static void onGuiInit(GuiScreenEvent.InitGuiEvent.Post event) {
-        if (worldBackups == null) {
-            worldBackups = new Object2ObjectOpenHashMap<>();
-            preProcess();
-        }
+        if (worldBackups == null || event.gui instanceof GuiSelectWorld) scanBackups();
 
         if (event.gui instanceof GuiSelectWorld gui) {
-            if (needsRefresh()) {
-                worldBackups.clear();
-                allBackupFiles.clear();
-                preProcess();
-            }
-
             // Don't add the button if it's too big to fit on the screen
             if (event.gui.width / 2 + 248 > event.gui.width) return;
 
@@ -141,40 +133,26 @@ public class GuiRestoreBackup extends GuiButtonListBase {
         }
     }
 
-    private static boolean needsRefresh() {
-        File[] files = BackupRoutine.getDefaultBackupFolder().listFiles();
-        // A missing folder must still clear backups cached from before it disappeared.
-        if (files == null) return !allBackupFiles.isEmpty();
-        if (files.length != allBackupFiles.size()) return true;
-        for (File file : files) {
-            BasicFileAttributes previous = allBackupFiles.get(file);
-            if (previous == null) return true;
-            try {
-                BasicFileAttributes current = Files
-                        .readAttributes(file.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (current.size() != previous.size() || !current.lastModifiedTime().equals(previous.lastModifiedTime())
-                        || !Objects.equals(current.fileKey(), previous.fileKey()))
-                    return true;
-            } catch (IOException e) {
-                return true;
-            }
-        }
-        return false;
-    }
+    private static void scanBackups() {
+        Map<File, ScannedBackup> previous = scannedBackups;
+        scannedBackups = new Object2ObjectOpenHashMap<>();
+        worldBackups = new Object2ObjectOpenHashMap<>();
 
-    private static void preProcess() {
         File[] files = BackupRoutine.getDefaultBackupFolder().listFiles();
         if (files == null) return;
 
         ICompress compressor = ICompress.createCompressor();
         for (File file : files) {
             try {
-                allBackupFiles.put(
-                        file,
-                        Files.readAttributes(file.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS));
-                String worldName = compressor.getWorldName(file);
-                if (worldName == null) continue;
-                worldBackups.computeIfAbsent(worldName, k -> new ObjectArrayList<>()).add(file);
+                BasicFileAttributes attributes = Files
+                        .readAttributes(file.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                ScannedBackup backup = previous.get(file);
+                if (backup == null || !backup.matches(attributes)) {
+                    backup = new ScannedBackup(attributes, compressor.getWorldName(file));
+                }
+                scannedBackups.put(file, backup);
+                if (backup.worldName == null) continue;
+                worldBackups.computeIfAbsent(backup.worldName, k -> new ObjectArrayList<>()).add(file);
             } catch (IOException ignored) {}
         }
     }
@@ -432,6 +410,23 @@ public class GuiRestoreBackup extends GuiButtonListBase {
                 theme.drawPanelBackground(x, y, w, h);
             }
         };
+    }
+
+    private static class ScannedBackup {
+
+        private final BasicFileAttributes attributes;
+        private final String worldName;
+
+        private ScannedBackup(BasicFileAttributes attributes, String worldName) {
+            this.attributes = attributes;
+            this.worldName = worldName;
+        }
+
+        private boolean matches(BasicFileAttributes current) {
+            return current.size() == attributes.size()
+                    && current.lastModifiedTime().equals(attributes.lastModifiedTime())
+                    && Objects.equals(current.fileKey(), attributes.fileKey());
+        }
     }
 
     private static class BackupEntryButton extends SimpleTextButton {
