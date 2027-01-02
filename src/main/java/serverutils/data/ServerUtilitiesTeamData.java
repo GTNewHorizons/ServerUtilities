@@ -154,6 +154,7 @@ public class ServerUtilitiesTeamData extends TeamData {
 
     private EnumTeamStatus editBlocks = EnumTeamStatus.ALLY;
     private EnumTeamStatus interactWithBlocks = EnumTeamStatus.ALLY;
+    private EnumTeamStatus interactWithEntities = EnumTeamStatus.ALLY;
     private EnumTeamStatus attackEntities = EnumTeamStatus.ALLY;
     private EnumTeamStatus useItems = EnumTeamStatus.ALLY;
     private boolean explosions = false;
@@ -180,6 +181,7 @@ public class ServerUtilitiesTeamData extends TeamData {
         nbt.setBoolean("Endermen", endermen);
         nbt.setString("EditBlocks", editBlocks.getName());
         nbt.setString("InteractWithBlocks", interactWithBlocks.getName());
+        nbt.setString("InteractWithEntities", interactWithEntities.getName());
         nbt.setString("AttackEntities", attackEntities.getName());
         nbt.setString("UseItems", useItems.getName());
         nbt.setBoolean("DecayedChunkloads", chunkloadsDecayed);
@@ -198,6 +200,7 @@ public class ServerUtilitiesTeamData extends TeamData {
         endermen = nbt.getBoolean("Endermen");
         editBlocks = EnumTeamStatus.NAME_MAP_PERMS.get(nbt.getString("EditBlocks"));
         interactWithBlocks = EnumTeamStatus.NAME_MAP_PERMS.get(nbt.getString("InteractWithBlocks"));
+        interactWithEntities = EnumTeamStatus.NAME_MAP_PERMS.get(nbt.getString("InteractWithEntities"));
         attackEntities = EnumTeamStatus.NAME_MAP_PERMS.get(nbt.getString("AttackEntities"));
         useItems = EnumTeamStatus.NAME_MAP_PERMS.get(nbt.getString("UseItems"));
         chunkloadsDecayed = nbt.getBoolean("DecayedChunkloads");
@@ -248,6 +251,11 @@ public class ServerUtilitiesTeamData extends TeamData {
                 () -> interactWithBlocks,
                 v -> interactWithBlocks = v,
                 EnumTeamStatus.NAME_MAP_PERMS).setCanEdit(ServerUtilitiesConfig.teams.interaction_protection);
+        group.addEnum(
+                "interact_entities",
+                () -> interactWithEntities,
+                v -> interactWithEntities = v,
+                EnumTeamStatus.NAME_MAP_PERMS).setCanEdit(ServerUtilitiesConfig.teams.interaction_protection);
         group.addEnum("attack_entities", () -> attackEntities, v -> attackEntities = v, EnumTeamStatus.NAME_MAP_PERMS);
         group.addEnum("use_items", () -> useItems, v -> useItems = v, EnumTeamStatus.NAME_MAP_PERMS)
                 .setCanEdit(ServerUtilitiesConfig.teams.grief_protection);
@@ -272,6 +280,10 @@ public class ServerUtilitiesTeamData extends TeamData {
 
     public EnumTeamStatus getInteractWithBlocksStatus() {
         return interactWithBlocks;
+    }
+
+    public EnumTeamStatus getInteractWithEntitiesStatus() {
+        return interactWithEntities;
     }
 
     public EnumTeamStatus getAttackEntitiesStatus() {

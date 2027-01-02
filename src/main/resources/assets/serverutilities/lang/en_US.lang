@@ -364,6 +364,7 @@ team_config.serverutilities.free_to_join=Free to Join
 team_config.serverutilities.free_to_join.tooltip=Anyone can join without invitation
 team_config.serverutilities.blocks_edit=Required Level for Block Editing
 team_config.serverutilities.blocks_interact=Required Level for Block Interactions
+team_config.serverutilities.interact_entities=Required Level for Interacting with Entities
 team_config.serverutilities.attack_entities=Required Level for Attacking Entities
 team_config.serverutilities.use_items=Required Level for Using Items
 team_config.serverutilities.explosions=Enable Explosions in Claimed Chunks

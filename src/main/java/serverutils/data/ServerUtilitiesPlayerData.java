@@ -44,6 +44,7 @@ public class ServerUtilitiesPlayerData extends PlayerData {
     public static final String TAG_FLY = "fly";
     public static final String TAG_MUTED = "muted";
     public static final String TAG_LAST_CHUNK = "serveru_lchunk";
+    public static final String TAG_LAST_VEHICLE = "serveru_lvehicle";
 
     public static ServerUtilitiesPlayerData get(ForgePlayer player) {
         return player.getData().get(ServerUtilities.MOD_ID);
